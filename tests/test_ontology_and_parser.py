@@ -1,0 +1,245 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from eln_agent_v2.llm import ScriptedLLM
+from eln_agent_v2.ontology import (
+    ExtractedAttribute,
+    OntologyValidationError,
+    load_ontology,
+    parse_item_context,
+    verify_verbatim_span,
+)
+
+
+def test_ontology_loads_both_profiles_and_separates_thickness_domains():
+    ont = load_ontology()
+    assert set(ont.profiles) == {"xray_multilayer", "hard_coatings_indentation"}
+    assert ont.canonical_unit("multilayer_period") == "Å"
+    assert ont.canonical_unit("layer_thickness") == "Å"
+    assert ont.canonical_unit("interface_roughness") == "Å"
+    assert ont.canonical_unit("coating_thickness") == "um"
+    assert ont.canonical_unit("hardness") == "GPa"
+    assert ont.canonical_unit("elastic_modulus") == "GPa"
+    assert ont.canonical_unit("indentation_load") == "N"
+    assert ont.canonical_unit("anneal_temperature") == "C"
+    assert ont.canonical_unit("residual_stress") == "MPa"
+    assert ont.canonical_unit("peak_reflectivity") == "%"
+
+    assert ont.unit_domain("multilayer_period") == "xrr_angstrom"
+    assert ont.unit_domain("layer_thickness") == "xrr_angstrom"
+    assert ont.unit_domain("interface_roughness") == "xrr_angstrom"
+    assert ont.unit_domain("coating_thickness") == "bulk_thickness_um"
+
+    assert ont.profile_for("multilayer_period") == "xray_multilayer"
+    assert ont.profile_for("coating_thickness") == "hard_coatings_indentation"
+    assert ont.profile_for("hardness") == "hard_coatings_indentation"
+    assert set(ont.profiles_for("substrate")) == {"xray_multilayer", "hard_coatings_indentation"}
+    assert ont.profile_for("nonexistent_quantity") is None
+    assert ont.unit_domain("nonexistent_quantity") is None
+
+    assert ont.resolve_quantity("d-spacing") == "multilayer_period"
+    assert ont.resolve_quantity("film thickness") == "coating_thickness"
+    assert ont.resolve_quantity("coefficient of friction") == "cof"
+    assert ont.resolve_quantity("unknown_metric") is None
+
+    abs_tol, rel_tol = ont.comparability_tolerance("multilayer_period")
+    assert abs_tol > 0 and rel_tol > 0
+
+
+def test_xrr_angstrom_domain_maps_nm_one_to_one_while_coating_thickness_converts_metric():
+    ont = load_ontology()
+
+    for qty in ("multilayer_period", "layer_thickness", "interface_roughness"):
+        val_nm, unit_nm = ont.normalize_value(qty, 42.5, "nm")
+        assert val_nm == pytest.approx(42.5)
+        assert unit_nm == "Å"
+
+        val_a, unit_a = ont.normalize_value(qty, 42.5, "Å")
+        assert val_a == pytest.approx(42.5)
+        assert unit_a == "Å"
+
+        val_ascii, unit_ascii = ont.normalize_value(qty, 42.5, "A")
+        assert val_ascii == pytest.approx(42.5)
+        assert unit_ascii == "Å"
+
+    for unit_alias in ("um", "µm", "μm"):
+        val, unit = ont.normalize_value("coating_thickness", 2.5, unit_alias)
+        assert val == pytest.approx(2.5)
+        assert unit == "um"
+
+    assert ont.normalize_value("coating_thickness", 2500.0, "nm") == (pytest.approx(2.5), "um")
+    assert ont.normalize_value("coating_thickness", 25000.0, "Å") == (pytest.approx(2.5), "um")
+    assert ont.normalize_value("coating_thickness", 0.0025, "mm") == (pytest.approx(2.5), "um")
+
+
+def test_ontology_unit_conversions_and_rejects_incompatible_units():
+    ont = load_ontology()
+
+    assert ont.normalize_value("hardness", 15000.0, "MPa") == (pytest.approx(15.0), "GPa")
+    assert ont.normalize_value("elastic_modulus", 220000.0, "MPa") == (pytest.approx(220.0), "GPa")
+    assert ont.normalize_value("indentation_load", 5.0, "mN") == (pytest.approx(0.005), "N")
+    assert ont.normalize_value("indentation_load", 500.0, "µN") == (pytest.approx(0.0005), "N")
+    assert ont.normalize_value("indentation_load", 500.0, "uN") == (pytest.approx(0.0005), "N")
+    assert ont.normalize_value("indentation_load", 100.0, "gf") == (pytest.approx(0.980665), "N")
+    assert ont.normalize_value("anneal_temperature", 600.0, "°C") == (pytest.approx(600.0), "C")
+    assert ont.normalize_value("anneal_temperature", 873.15, "K") == (pytest.approx(600.0), "C")
+    assert ont.normalize_value("residual_stress", -1.2, "GPa") == (pytest.approx(-1200.0), "MPa")
+    assert ont.normalize_value("peak_reflectivity", 0.68, "fraction") == (pytest.approx(68.0), "%")
+    assert ont.normalize_value("peak_reflectivity", 68.0, "%") == (pytest.approx(68.0), "%")
+    assert ont.normalize_value("hardness", 18.5, None) == (pytest.approx(18.5), "GPa")
+
+    with pytest.raises(ValueError):
+        ont.normalize_value("hardness", 10.0, "um")
+    with pytest.raises(ValueError):
+        ont.normalize_value("multilayer_period", 10.0, "GPa")
+    with pytest.raises(KeyError):
+        ont.canonical_unit("does_not_exist")
+    with pytest.raises(KeyError):
+        ont.comparability_tolerance("does_not_exist")
+
+
+@pytest.mark.parametrize(
+    "mutator",
+    [
+        lambda data: data.pop("profiles"),
+        lambda data: data["profiles"]["xray_multilayer"]["quantities"].append("missing_qty"),
+        lambda data: data["quantities"]["hardness"]["unit_conversions"].update({"MPa": {"scale": 0.0, "offset": 0.0}}),
+        lambda data: data["quantities"]["hardness"]["tolerance"].update({"abs": -1.0}),
+        lambda data: data["quantities"]["hardness"]["synonyms"].append("period"),
+        lambda data: data["quantities"]["hardness"]["unit_conversions"].pop("GPa"),
+    ],
+)
+def test_ontology_validation_rejects_invalid_definitions(tmp_path: Path, mutator):
+    default_json = Path(load_ontology().source_path)
+    raw = json.loads(default_json.read_text(encoding="utf-8"))
+    mutator(raw)
+    bad_path = tmp_path / "bad_ontology.json"
+    bad_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    with pytest.raises((OntologyValidationError, ValueError)):
+        load_ontology(bad_path)
+
+
+def test_stage1_regex_parses_mit_indents_load_underlayer_and_sputter_mode():
+    raw = {
+        "id": 61,
+        "title": "#9B TiNiZr",
+        "description": (
+            "From TiNiZr_9B#1.mit (26 indents, STD 0.135) on steel, "
+            "600 C anneal, DC_B, 100 Å W underlayer, load 0.0005 N"
+        ),
+    }
+    attrs, rejected = parse_item_context(raw, llm=None, ontology=load_ontology())
+    fields = {a.field: (a.value, a.unit) for a in attrs}
+    assert fields["indent_count"][0] == 26
+    assert fields["std_dev"][0] == pytest.approx(0.135)
+    assert fields["indentation_load"] == (0.0005, "N")
+    assert fields["anneal_temperature"] == (600.0, "C")
+    assert fields["sputter_mode"][0] == "DC_B"
+    assert fields["substrate"][0] == "steel"
+    assert "100 Å W" in str(fields["underlayer"][0])
+    assert all(a.stage == "regex" and a.source_item_id == 61 for a in attrs)
+    assert all(verify_verbatim_span(a.verbatim_span, raw["description"]) for a in attrs)
+    assert rejected == []
+
+
+def test_stage1_regex_parses_coating_thickness_phase_state_thickness_def_and_nested_fields():
+    raw = {
+        "id": 108,
+        "title": "W/Si mirror test",
+        "description": "Coating thickness 2.4 µm on glass, RF sputtering, single-layer thickness convention.",
+        "notes": "Post-deposition annealed at 873 K; film remained amorphous.",
+        "entries": [{"text": "Measured at load 50 mN, bilayer period 45 nm"}],
+        "tags": ["nanocrystalline-check"],
+    }
+    attrs, rejected = parse_item_context(raw, llm=None, ontology=load_ontology())
+    fields = {a.field: (a.value, a.unit) for a in attrs}
+    assert fields["coating_thickness"][0] == pytest.approx(2.4)
+    assert fields["coating_thickness"][1] in {"um", "µm"}
+    assert fields["substrate"][0] == "glass"
+    assert fields["sputter_mode"][0] == "RF"
+    assert fields["anneal_temperature"] == (873.0, "K")
+    assert fields["indentation_load"] == (50.0, "mN")
+    assert fields["phase_state"][0] == "amorphous"
+    assert fields["thickness_definition"][0] == "single_layer"
+    assert rejected == []
+
+    unicode_raw = {
+        "id": 109,
+        "title": "Unicode edge check",
+        "description": "Annealed at 550℃, STD 0.2 um, 50 Å Al2O3 underlayer.",
+    }
+    u_attrs, u_rejected = parse_item_context(unicode_raw, llm=None, ontology=load_ontology())
+    u_fields = {a.field: (a.value, a.unit) for a in u_attrs}
+    assert u_fields["anneal_temperature"] == (550.0, "C")
+    assert u_fields["std_dev"] == (pytest.approx(0.2), "um")
+    assert u_fields["underlayer"][0] == "50 Å Al2O3"
+    assert "coating_thickness" not in u_fields
+    assert u_rejected == []
+
+
+def test_verify_verbatim_span_edge_cases():
+    text = "2.5 um TiZrNi   on   sapphire\n(Al2O3) with 100 Å W"
+    assert verify_verbatim_span("on sapphire (Al2O3)", text) is True
+    assert verify_verbatim_span("ON   SAPPHIRE\t(al2o3)", text) is True
+    assert verify_verbatim_span("annealed at 750 C", text) is False
+    assert verify_verbatim_span("", text) is False
+    assert verify_verbatim_span("   \n\t  ", text) is False
+
+
+def test_llm_extracted_attribute_without_verbatim_span_rejected():
+    llm = ScriptedLLM(
+        lambda t, p: {
+            "attributes": [
+                {"field": "substrate", "value": "sapphire", "unit": None, "verbatim_span": "on sapphire (Al2O3)"},
+                {"field": "anneal_temperature", "value": 750, "unit": "C", "verbatim_span": "annealed at 750 C"},
+            ]
+        }
+    )
+    raw = {"id": 443, "title": "#27", "description": "2.5 um TiZrNi on sapphire (Al2O3) with 100 Å W"}
+    attrs, rejected = parse_item_context(raw, llm=llm, ontology=load_ontology())
+    assert [a.field for a in attrs if a.stage == "llm"] == ["substrate"]
+    assert len(rejected) == 1 and rejected[0]["field"] == "anneal_temperature"
+    assert rejected[0]["reason"]
+
+
+def test_stage2_llm_rejects_empty_span_unknown_field_invalid_value_and_propagates_errors():
+    ont = load_ontology()
+    raw = {"id": 500, "title": "Spec A", "description": "Bilayer period 42.5 nm on Si wafer, amorphous phase."}
+
+    llm = ScriptedLLM(
+        lambda prompt, schema: {
+            "attributes": [
+                {"field": "d-spacing", "value": 42.5, "unit": "nm", "verbatim_span": "period 42.5 nm"},
+                {"field": "substrate", "value": "Si", "unit": None, "verbatim_span": "   "},
+                {"field": "invented_field", "value": "foo", "unit": None, "verbatim_span": "amorphous phase"},
+                {"field": "hardness", "value": True, "unit": "GPa", "verbatim_span": "amorphous phase"},
+                {"field": "hardness", "value": "not-a-number", "unit": "GPa", "verbatim_span": "amorphous phase"},
+            ]
+        }
+    )
+    attrs, rejected = parse_item_context(raw, llm=llm, ontology=ont)
+    llm_attrs = [a for a in attrs if a.stage == "llm"]
+    assert llm_attrs == [
+        ExtractedAttribute(
+            field="multilayer_period",
+            value=42.5,
+            unit="nm",
+            source_item_id=500,
+            verbatim_span="period 42.5 nm",
+            stage="llm",
+        )
+    ]
+    assert len(rejected) == 4
+    reasons = [r["reason"] for r in rejected]
+    assert all(isinstance(r, str) and r for r in reasons)
+
+    def failing_llm(_prompt, _schema):
+        raise RuntimeError("upstream LLM timeout")
+
+    with pytest.raises(RuntimeError, match="upstream LLM timeout"):
+        parse_item_context(raw, llm=ScriptedLLM(failing_llm), ontology=ont)

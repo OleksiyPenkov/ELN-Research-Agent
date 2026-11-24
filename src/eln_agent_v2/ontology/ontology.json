@@ -1,0 +1,441 @@
+{
+  "version": "1.0",
+  "profiles": {
+    "xray_multilayer": {
+      "description": "X-ray multilayer mirrors and XRR/XRF characterization",
+      "quantities": [
+        "multilayer_period",
+        "layer_thickness",
+        "interface_roughness",
+        "peak_reflectivity",
+        "residual_stress",
+        "sputter_mode",
+        "thickness_definition",
+        "substrate"
+      ]
+    },
+    "hard_coatings_indentation": {
+      "description": "Hard coatings, nanoindentation, annealing, and tribology",
+      "quantities": [
+        "hardness",
+        "elastic_modulus",
+        "indentation_load",
+        "coating_thickness",
+        "anneal_temperature",
+        "underlayer",
+        "substrate",
+        "phase_state",
+        "wear_rate",
+        "cof",
+        "indent_count",
+        "std_dev"
+      ]
+    }
+  },
+  "quantities": {
+    "multilayer_period": {
+      "canonical_unit": "Å",
+      "value_type": "numeric",
+      "role": "measurement",
+      "unit_domain": "xrr_angstrom",
+      "synonyms": [
+        "period",
+        "d-spacing",
+        "d_spacing",
+        "bilayer period",
+        "bilayer_period",
+        "lambda",
+        "Λ"
+      ],
+      "unit_conversions": {
+        "Å": {"scale": 1.0, "offset": 0.0},
+        "A": {"scale": 1.0, "offset": 0.0},
+        "angstrom": {"scale": 1.0, "offset": 0.0},
+        "angstroms": {"scale": 1.0, "offset": 0.0},
+        "nm": {"scale": 1.0, "offset": 0.0},
+        "nanometer": {"scale": 1.0, "offset": 0.0},
+        "nanometers": {"scale": 1.0, "offset": 0.0}
+      },
+      "tolerance": {"abs": 0.5, "rel": 0.02},
+      "notes": "XRR/XRF ELN labels written as nm store Angstrom numeric values directly (1:1)."
+    },
+    "layer_thickness": {
+      "canonical_unit": "Å",
+      "value_type": "numeric",
+      "role": "measurement",
+      "unit_domain": "xrr_angstrom",
+      "synonyms": [
+        "xrr thickness",
+        "xrf thickness",
+        "sublayer thickness",
+        "single layer thickness",
+        "layer thickness"
+      ],
+      "unit_conversions": {
+        "Å": {"scale": 1.0, "offset": 0.0},
+        "A": {"scale": 1.0, "offset": 0.0},
+        "angstrom": {"scale": 1.0, "offset": 0.0},
+        "angstroms": {"scale": 1.0, "offset": 0.0},
+        "nm": {"scale": 1.0, "offset": 0.0},
+        "nanometer": {"scale": 1.0, "offset": 0.0},
+        "nanometers": {"scale": 1.0, "offset": 0.0}
+      },
+      "tolerance": {"abs": 0.5, "rel": 0.05},
+      "notes": "XRR/XRF ELN labels written as nm store Angstrom numeric values directly (1:1)."
+    },
+    "interface_roughness": {
+      "canonical_unit": "Å",
+      "value_type": "numeric",
+      "role": "measurement",
+      "unit_domain": "xrr_angstrom",
+      "synonyms": [
+        "roughness",
+        "interface roughness",
+        "interfacial roughness",
+        "rms roughness",
+        "sigma",
+        "σ"
+      ],
+      "unit_conversions": {
+        "Å": {"scale": 1.0, "offset": 0.0},
+        "A": {"scale": 1.0, "offset": 0.0},
+        "angstrom": {"scale": 1.0, "offset": 0.0},
+        "angstroms": {"scale": 1.0, "offset": 0.0},
+        "nm": {"scale": 1.0, "offset": 0.0},
+        "nanometer": {"scale": 1.0, "offset": 0.0},
+        "nanometers": {"scale": 1.0, "offset": 0.0}
+      },
+      "tolerance": {"abs": 0.5, "rel": 0.1},
+      "notes": "XRR/XRF ELN labels written as nm store Angstrom numeric values directly (1:1)."
+    },
+    "peak_reflectivity": {
+      "canonical_unit": "%",
+      "value_type": "numeric",
+      "role": "measurement",
+      "unit_domain": "reflectivity_percent",
+      "synonyms": [
+        "reflectivity",
+        "peak reflectivity",
+        "r_max",
+        "rmax",
+        "peak_r",
+        "bragg reflectivity"
+      ],
+      "unit_conversions": {
+        "%": {"scale": 1.0, "offset": 0.0},
+        "percent": {"scale": 1.0, "offset": 0.0},
+        "pct": {"scale": 1.0, "offset": 0.0},
+        "fraction": {"scale": 100.0, "offset": 0.0},
+        "ratio": {"scale": 100.0, "offset": 0.0},
+        "decimal": {"scale": 100.0, "offset": 0.0}
+      },
+      "tolerance": {"abs": 1.0, "rel": 0.05},
+      "notes": "Canonical unit is percent (0-100); unit 'fraction'/'ratio'/'decimal' multiplies by 100."
+    },
+    "residual_stress": {
+      "canonical_unit": "MPa",
+      "value_type": "numeric",
+      "role": "measurement",
+      "unit_domain": "stress_mpa",
+      "synonyms": [
+        "stress",
+        "residual stress",
+        "film stress",
+        "internal stress"
+      ],
+      "unit_conversions": {
+        "MPa": {"scale": 1.0, "offset": 0.0},
+        "GPa": {"scale": 1000.0, "offset": 0.0},
+        "kPa": {"scale": 0.001, "offset": 0.0},
+        "Pa": {"scale": 1e-6, "offset": 0.0}
+      },
+      "tolerance": {"abs": 25.0, "rel": 0.1},
+      "notes": "Signed film stress in MPa."
+    },
+    "sputter_mode": {
+      "canonical_unit": "",
+      "value_type": "categorical",
+      "role": "condition",
+      "unit_domain": null,
+      "synonyms": [
+        "sputter mode",
+        "sputtering mode",
+        "deposition mode",
+        "magnetron mode"
+      ],
+      "unit_conversions": {},
+      "tolerance": {"abs": 0.0, "rel": 0.0},
+      "notes": "Magnetron sputtering power mode such as DC_B, DC, RF, HiPIMS."
+    },
+    "thickness_definition": {
+      "canonical_unit": "",
+      "value_type": "categorical",
+      "role": "condition",
+      "unit_domain": null,
+      "synonyms": [
+        "thickness definition",
+        "thickness convention",
+        "period definition"
+      ],
+      "unit_conversions": {},
+      "tolerance": {"abs": 0.0, "rel": 0.0},
+      "notes": "Distinguishes single_layer versus bilayer period conventions."
+    },
+    "substrate": {
+      "canonical_unit": "",
+      "value_type": "categorical",
+      "role": "condition",
+      "unit_domain": null,
+      "synonyms": [
+        "substrate material",
+        "wafer",
+        "base plate",
+        "slide"
+      ],
+      "unit_conversions": {},
+      "tolerance": {"abs": 0.0, "rel": 0.0},
+      "notes": "Bare base substrate material (glass, Si, steel, sapphire, quartz)."
+    },
+    "hardness": {
+      "canonical_unit": "GPa",
+      "value_type": "numeric",
+      "role": "measurement",
+      "unit_domain": "hardness_gpa",
+      "synonyms": [
+        "nanoindentation hardness",
+        "indentation hardness",
+        "microhardness",
+        "hit",
+        "h_it",
+        "hv"
+      ],
+      "unit_conversions": {
+        "GPa": {"scale": 1.0, "offset": 0.0},
+        "MPa": {"scale": 0.001, "offset": 0.0},
+        "kPa": {"scale": 1e-6, "offset": 0.0},
+        "Pa": {"scale": 1e-9, "offset": 0.0}
+      },
+      "tolerance": {"abs": 0.5, "rel": 0.05},
+      "notes": "Indentation hardness in GPa."
+    },
+    "elastic_modulus": {
+      "canonical_unit": "GPa",
+      "value_type": "numeric",
+      "role": "measurement",
+      "unit_domain": "modulus_gpa",
+      "synonyms": [
+        "modulus",
+        "elastic modulus",
+        "reduced modulus",
+        "youngs modulus",
+        "young's modulus",
+        "e_r",
+        "er",
+        "e_it",
+        "eit"
+      ],
+      "unit_conversions": {
+        "GPa": {"scale": 1.0, "offset": 0.0},
+        "MPa": {"scale": 0.001, "offset": 0.0},
+        "kPa": {"scale": 1e-6, "offset": 0.0},
+        "Pa": {"scale": 1e-9, "offset": 0.0}
+      },
+      "tolerance": {"abs": 5.0, "rel": 0.05},
+      "notes": "Elastic or reduced indentation modulus in GPa."
+    },
+    "indentation_load": {
+      "canonical_unit": "N",
+      "value_type": "numeric",
+      "role": "condition",
+      "unit_domain": "force_n",
+      "synonyms": [
+        "load",
+        "indentation load",
+        "max load",
+        "applied load",
+        "normal load",
+        "f_max",
+        "p_max"
+      ],
+      "unit_conversions": {
+        "N": {"scale": 1.0, "offset": 0.0},
+        "mN": {"scale": 0.001, "offset": 0.0},
+        "uN": {"scale": 1e-6, "offset": 0.0},
+        "µN": {"scale": 1e-6, "offset": 0.0},
+        "gf": {"scale": 0.00980665, "offset": 0.0},
+        "kgf": {"scale": 9.80665, "offset": 0.0}
+      },
+      "tolerance": {"abs": 1e-4, "rel": 0.05},
+      "notes": "Maximum applied indentation load normalized to N."
+    },
+    "coating_thickness": {
+      "canonical_unit": "um",
+      "value_type": "numeric",
+      "role": "condition",
+      "unit_domain": "bulk_thickness_um",
+      "synonyms": [
+        "coating thickness",
+        "film thickness",
+        "total thickness",
+        "bulk thickness",
+        "total coating thickness"
+      ],
+      "unit_conversions": {
+        "um": {"scale": 1.0, "offset": 0.0},
+        "µm": {"scale": 1.0, "offset": 0.0},
+        "micron": {"scale": 1.0, "offset": 0.0},
+        "microns": {"scale": 1.0, "offset": 0.0},
+        "micrometer": {"scale": 1.0, "offset": 0.0},
+        "micrometers": {"scale": 1.0, "offset": 0.0},
+        "nm": {"scale": 0.001, "offset": 0.0},
+        "nanometer": {"scale": 0.001, "offset": 0.0},
+        "nanometers": {"scale": 0.001, "offset": 0.0},
+        "Å": {"scale": 0.0001, "offset": 0.0},
+        "A": {"scale": 0.0001, "offset": 0.0},
+        "angstrom": {"scale": 0.0001, "offset": 0.0},
+        "angstroms": {"scale": 0.0001, "offset": 0.0},
+        "mm": {"scale": 1000.0, "offset": 0.0},
+        "millimeter": {"scale": 1000.0, "offset": 0.0},
+        "millimeters": {"scale": 1000.0, "offset": 0.0}
+      },
+      "tolerance": {"abs": 0.1, "rel": 0.1},
+      "notes": "Micro-scale bulk coating thickness in micrometers, strictly separated from xrr_angstrom."
+    },
+    "anneal_temperature": {
+      "canonical_unit": "C",
+      "value_type": "numeric",
+      "role": "condition",
+      "unit_domain": "temperature_c",
+      "synonyms": [
+        "annealing temperature",
+        "anneal temp",
+        "anneal_temp",
+        "heat treatment temperature",
+        "t_anneal"
+      ],
+      "unit_conversions": {
+        "C": {"scale": 1.0, "offset": 0.0},
+        "°C": {"scale": 1.0, "offset": 0.0},
+        "degC": {"scale": 1.0, "offset": 0.0},
+        "K": {"scale": 1.0, "offset": -273.15},
+        "kelvin": {"scale": 1.0, "offset": -273.15}
+      },
+      "tolerance": {"abs": 10.0, "rel": 0.02},
+      "notes": "Post-deposition annealing temperature normalized to degrees Celsius."
+    },
+    "underlayer": {
+      "canonical_unit": "",
+      "value_type": "categorical",
+      "role": "condition",
+      "unit_domain": null,
+      "synonyms": [
+        "adhesion layer",
+        "buffer layer",
+        "interlayer",
+        "seed layer"
+      ],
+      "unit_conversions": {},
+      "tolerance": {"abs": 0.0, "rel": 0.0},
+      "notes": "Adhesion or buffer layer beneath the coating."
+    },
+    "phase_state": {
+      "canonical_unit": "",
+      "value_type": "categorical",
+      "role": "condition",
+      "unit_domain": null,
+      "synonyms": [
+        "phase",
+        "phase state",
+        "crystallinity",
+        "microstructure",
+        "crystal phase"
+      ],
+      "unit_conversions": {},
+      "tolerance": {"abs": 0.0, "rel": 0.0},
+      "notes": "Structural phase state such as amorphous, crystalline, or nanocrystalline."
+    },
+    "wear_rate": {
+      "canonical_unit": "mm3/(N*m)",
+      "value_type": "numeric",
+      "role": "measurement",
+      "unit_domain": "wear_rate",
+      "synonyms": [
+        "wear rate",
+        "specific wear rate",
+        "wear_k",
+        "k_wear"
+      ],
+      "unit_conversions": {
+        "mm3/(N*m)": {"scale": 1.0, "offset": 0.0},
+        "mm^3/(N*m)": {"scale": 1.0, "offset": 0.0},
+        "mm3/Nm": {"scale": 1.0, "offset": 0.0},
+        "mm^3/Nm": {"scale": 1.0, "offset": 0.0},
+        "m3/(N*m)": {"scale": 1e9, "offset": 0.0},
+        "m^3/(N*m)": {"scale": 1e9, "offset": 0.0},
+        "m3/Nm": {"scale": 1e9, "offset": 0.0},
+        "m^3/Nm": {"scale": 1e9, "offset": 0.0}
+      },
+      "tolerance": {"abs": 1e-7, "rel": 0.2},
+      "notes": "Specific wear rate normalized to mm3/(N*m)."
+    },
+    "cof": {
+      "canonical_unit": "",
+      "value_type": "numeric",
+      "role": "measurement",
+      "unit_domain": "dimensionless",
+      "synonyms": [
+        "coefficient of friction",
+        "friction coefficient",
+        "mu",
+        "μ"
+      ],
+      "unit_conversions": {
+        "": {"scale": 1.0, "offset": 0.0},
+        "1": {"scale": 1.0, "offset": 0.0},
+        "unitless": {"scale": 1.0, "offset": 0.0},
+        "dimensionless": {"scale": 1.0, "offset": 0.0}
+      },
+      "tolerance": {"abs": 0.02, "rel": 0.1},
+      "notes": "Dimensionless coefficient of friction."
+    },
+    "indent_count": {
+      "canonical_unit": "",
+      "value_type": "numeric",
+      "role": "metadata",
+      "unit_domain": "count",
+      "synonyms": [
+        "indents",
+        "indent count",
+        "number of indents",
+        "n_indents"
+      ],
+      "unit_conversions": {
+        "": {"scale": 1.0, "offset": 0.0},
+        "1": {"scale": 1.0, "offset": 0.0},
+        "count": {"scale": 1.0, "offset": 0.0},
+        "indents": {"scale": 1.0, "offset": 0.0}
+      },
+      "tolerance": {"abs": 0.0, "rel": 0.0},
+      "notes": "Number of indents averaged in a nanoindentation measurement."
+    },
+    "std_dev": {
+      "canonical_unit": "",
+      "value_type": "numeric",
+      "role": "metadata",
+      "unit_domain": "dispersion",
+      "synonyms": [
+        "std",
+        "stdev",
+        "standard deviation",
+        "sd"
+      ],
+      "unit_conversions": {
+        "": {"scale": 1.0, "offset": 0.0},
+        "1": {"scale": 1.0, "offset": 0.0},
+        "unitless": {"scale": 1.0, "offset": 0.0}
+      },
+      "tolerance": {"abs": 0.0, "rel": 0.0},
+      "notes": "Reported standard deviation accompanying an aggregated measurement."
+    }
+  }
+}
