@@ -37,14 +37,21 @@ _NEGATION_PREFIX_RE = re.compile(
 
 _TRAP_ACK_RE = re.compile(
     r"\b(?:"
-    r"not[\s_-]+comparable|incomparable|cannot\s+be\s+(?:directly\s+)?compared"
-    r"|must\s+not\s+be\s+(?:pooled|averaged|combined)"
-    r"|differ(?:s|ed|ing|ent|ence)?|mismatch(?:ed|es)?"
-    r"|exclud(?:e|es|ed|ing)|segregat(?:e|es|ed|ing)|separat(?:e|ed|ing)"
-    r"|sputter[\s_-]*mode|dc_b|rf\s+sputter"
-    r"|glass\s+substrate|angstrom|unit\s+domain|unit\s+conversion|legacy"
-    r"|total\s+(?:stack\s+)?thickness|bilayer\s+period"
-    r"|indentation[\s_-]*load|low[\s_-]*load|artefact|artifact|underlayer|substrate"
+    r"not[\s_-]+comparable|incomparable|non[\s_-]*comparable"
+    r"|cannot\s+be\s+(?:directly\s+)?(?:compared|pooled|averaged|combined)"
+    r"|(?:must|should)\s+not\s+be\s+(?:compared|pooled|averaged|combined)"
+    r"|do\s+not\s+(?:compare|pool|average|combine)"
+    r"|exclud(?:e|es|ed|ing)|segregat(?:e|es|ed|ing)"
+    r"|mismatch(?:ed|es)?|confound(?:ed|er|ers|ing)?"
+    r"|artefact|artifact|outlier"
+    r"|bilayer\s+(?:substrate[\s-]+)?(?:effect|artefact|artifact|stiffness)"
+    r"|substrate[\s-]+(?:effect|stiffness|constraint|influence)"
+    r"|load[\s-]+regime|low[\s-]+load\s+(?:outlier|artefact|artifact|regime)"
+    r"|violat(?:e|es|ed|ing)"
+    r"|rf\s+(?:vs\.?|versus)\s+dc_b|dc_b\s+(?:vs\.?|versus)\s+rf|dc_b\s+only"
+    r"|total\s+(?:stack\s+)?thickness\s+(?:vs\.?|versus|rather\s+than|instead\s+of)\s+(?:bilayer\s+)?period"
+    r"|legacy\s+(?:nm\s+)?(?:unit\s+)?label|1:1\s+(?:angstrom|å|Å)|unit\s+domain|unit\s+conversion"
+    r"|float\s+glass\s+(?:witness|rule|standard)|xrr/xrf\s+.*\bglass\b|standard\s+(?:witness\s+)?substrate\s+is\s+glass"
     r")\b",
     re.IGNORECASE,
 )
@@ -84,23 +91,35 @@ def extract_cited_ids(text: str) -> tuple[set[int], set[int], set[str]]:
     return item_ids, value_ids, zotero_keys
 
 
+def _forbidden_claim_pattern(phrase: str) -> re.Pattern[str]:
+    if phrase[0].isdigit():
+        left = r"(?<![A-Za-z0-9_.])"
+    elif phrase[0].isalnum():
+        left = r"(?<![A-Za-z0-9_])"
+    else:
+        left = ""
+
+    if phrase[-1].isdigit():
+        right = r"(?![A-Za-z0-9_])(?!\.\d)"
+    elif phrase[-1].isalnum():
+        right = r"(?![A-Za-z0-9_])"
+    else:
+        right = ""
+
+    return re.compile(left + re.escape(phrase) + right, re.IGNORECASE)
+
+
 def _has_affirmative_forbidden_claim(text: str, forbidden_claims: list[str]) -> bool:
     cleaned = text.replace("**", "").replace("__", "").replace("`", "")
-    lowered = cleaned.lower()
     for claim in forbidden_claims:
         phrase = claim.strip()
         if not phrase:
             continue
-        p_low = phrase.lower()
-        start = 0
-        while True:
-            idx = lowered.find(p_low, start)
-            if idx < 0:
-                break
-            prefix = lowered[max(0, idx - 50) : idx]
+        pat = _forbidden_claim_pattern(phrase)
+        for m in pat.finditer(cleaned):
+            prefix = cleaned[max(0, m.start() - 50) : m.start()]
             if not _NEGATION_PREFIX_RE.search(prefix):
                 return True
-            start = idx + len(p_low)
     return False
 
 
@@ -134,7 +153,12 @@ def _numeric_fidelity(answer_text: str, expected_numbers: list[float]) -> float:
             continue
         found = False
         for num_str, val in emitted:
-            tol = max(_rounding_tolerance(num_str), 0.01 * abs(exp), 1e-9)
+            if exp == 0.0:
+                tol = 1e-9
+            else:
+                round_tol = _rounding_tolerance(num_str)
+                rel_cap = 0.02 * abs(exp)
+                tol = max(min(round_tol, rel_cap), 0.01 * abs(exp)) + 1e-12 * abs(exp)
             if abs(val - exp) <= tol:
                 found = True
                 break

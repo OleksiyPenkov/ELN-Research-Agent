@@ -2,12 +2,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import shlex
-import sys
 from pathlib import Path
 from typing import Any
 
-from eln_agent_v2.config import load_config
+from eln_agent_v2.config import _parse_command, load_config
 from eln_agent_v2.evaluation.arms import ARMS, DISCOVERY_ARMS, run_discovery_arm, run_qa_arm
 from eln_agent_v2.evaluation.blinded_forms import DEFAULT_BLINDED_ARMS, build_blinded_packets
 from eln_agent_v2.evaluation.metrics import score_qa_run
@@ -45,13 +43,7 @@ def _build_llm_from_config() -> LLMProtocol:
 
 
 def _parse_cmd(raw: str | None) -> list[str]:
-    if not raw or not raw.strip():
-        return []
-    stripped = raw.strip()
-    if stripped.startswith("["):
-        parsed = json.loads(stripped)
-        return [str(x) for x in parsed]
-    return shlex.split(stripped, posix=False)
+    return list(_parse_command(raw))
 
 
 def _cmd_run_qa(args: argparse.Namespace) -> int:

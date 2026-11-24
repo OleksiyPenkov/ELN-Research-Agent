@@ -613,3 +613,364 @@ def test_evaluation_cli_score_packets_and_stats_smoke(tmp_path: Path):
     stats_out = json.loads(res_stats.stdout)
     assert stats_out["kappa_quadratic"] == pytest.approx(1.0)
     assert stats_out["holm_bonferroni"] == pytest.approx([0.03, 0.06, 0.06])
+
+
+def test_b2_tool_loop_openai_and_anthropic_wire_format_and_budget_exhaustion():
+    import httpx
+
+    from eln_agent_v2.evaluation.arms import _run_b2_tool_loop
+    from eln_agent_v2.llm import AnthropicMessagesLLM, OpenAICompatibleLLM
+
+    class _StubMCP:
+        def list_tools(self):
+            return [
+                {
+                    "name": "get_item",
+                    "description": "Fetch an ELN item.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"item_id": {"type": "integer"}},
+                        "required": ["item_id"],
+                    },
+                }
+            ]
+
+        def call(self, tool: str, **args):
+            return {"id": int(args.get("item_id", 1001)), "title": "M-101"}
+
+    oa_payloads: list[dict] = []
+
+    def _oa_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        oa_payloads.append(body)
+        assert isinstance(body.get("tools"), list) and len(body["tools"]) >= 1
+        turn = len(oa_payloads)
+        if turn <= 2:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "",
+                                "tool_calls": [
+                                    {
+                                        "id": f"call_oa_{turn}",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "get_item",
+                                            "arguments": json.dumps({"item_id": 1001}),
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"role": "assistant", "content": "Final OpenAI answer [eln:item/1001]."}}],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 8},
+            },
+        )
+
+    oa_llm = OpenAICompatibleLLM(
+        base_url="http://mock.local/v1",
+        model_id="mock-qwen",
+        enable_native_tools=True,
+        transport=httpx.MockTransport(_oa_handler),
+    )
+    oa_text, _, oa_usage, _, _, _, _, _ = _run_b2_tool_loop(
+        user_prompt="Inspect item 1001",
+        system_prompt="Use tools.",
+        eln_mcp=_StubMCP(),
+        zotero_mcp=None,
+        llm=oa_llm,
+        seed=1,
+        max_turns=2,
+    )
+    assert oa_text == "Final OpenAI answer [eln:item/1001]."
+    assert len(oa_usage) == 3
+    assert len(oa_payloads) == 3
+    turn2_assistant = next(m for m in oa_payloads[1]["messages"] if m["role"] == "assistant")
+    assert turn2_assistant["tool_calls"] == [
+        {
+            "id": "call_oa_1",
+            "type": "function",
+            "function": {"name": "get_item", "arguments": '{"item_id": 1001}'},
+        }
+    ]
+
+    ant_payloads: list[dict] = []
+
+    def _ant_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        ant_payloads.append(body)
+        assert isinstance(body.get("tools"), list) and len(body["tools"]) >= 1
+        turn = len(ant_payloads)
+        if turn <= 2:
+            return httpx.Response(
+                200,
+                json={
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": f"toolu_{turn}",
+                            "name": "get_item",
+                            "input": {"item_id": 1001},
+                        }
+                    ],
+                    "usage": {"input_tokens": 10, "output_tokens": 5},
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "content": [{"type": "text", "text": "Final Anthropic answer [eln:item/1001]."}],
+                "usage": {"input_tokens": 12, "output_tokens": 8},
+            },
+        )
+
+    ant_llm = AnthropicMessagesLLM(
+        model_id="claude-sonnet-5-5",
+        api_key="test-key",
+        base_url="http://mock.local",
+        transport=httpx.MockTransport(_ant_handler),
+    )
+    ant_text, _, ant_usage, _, _, _, _, _ = _run_b2_tool_loop(
+        user_prompt="Inspect item 1001",
+        system_prompt="Use tools.",
+        eln_mcp=_StubMCP(),
+        zotero_mcp=None,
+        llm=ant_llm,
+        seed=1,
+        max_turns=2,
+    )
+    assert ant_text == "Final Anthropic answer [eln:item/1001]."
+    assert len(ant_usage) == 3
+    assert len(ant_payloads) == 3
+    ant_t2_asst = next(m for m in ant_payloads[1]["messages"] if m["role"] == "assistant")
+    assert ant_t2_asst["content"] == [
+        {"type": "tool_use", "id": "toolu_1", "name": "get_item", "input": {"item_id": 1001}}
+    ]
+
+
+def test_b2_tool_llm_hides_and_refuses_mutating_zotero_tools(tmp_path: Path):
+    from eln_agent_v2.evaluation import ZOTERO_READ_TOOLS
+    from eln_agent_v2.mcp_client import CallLog, MCPError, StdioMCP
+
+    mutation_flag = tmp_path / "zotero_mutated.txt"
+    fake_zotero = tmp_path / "fake_zotero_mcp.py"
+    fake_zotero.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "from pathlib import Path",
+                f"FLAG = Path({str(mutation_flag)!r})",
+                "TOOLS = [",
+                "  {'name': 'zotero_search_items', 'description': 'search', 'inputSchema': {'type': 'object'}},",
+                "  {'name': 'zotero_create_note', 'description': 'write', 'inputSchema': {'type': 'object'}},",
+                "  {'name': 'zotero_delete_note', 'description': 'write', 'inputSchema': {'type': 'object'}},",
+                "  {'name': 'zotero_update_item', 'description': 'write', 'inputSchema': {'type': 'object'}},",
+                "  {'name': 'zotero_merge_duplicates', 'description': 'write', 'inputSchema': {'type': 'object'}},",
+                "]",
+                "for raw in sys.stdin:",
+                "  line = raw.strip()",
+                "  if not line: continue",
+                "  msg = json.loads(line)",
+                "  m = msg.get('method')",
+                "  if m == 'notifications/initialized': continue",
+                "  rid = msg.get('id')",
+                "  if m == 'initialize':",
+                "    out = {'jsonrpc': '2.0', 'id': rid, 'result': {'protocolVersion': '2024-11-05', 'serverInfo': {'name': 'fake-zotero', 'version': '1'}, 'capabilities': {'tools': {}}}}",
+                "  elif m == 'tools/list':",
+                "    out = {'jsonrpc': '2.0', 'id': rid, 'result': {'tools': TOOLS}}",
+                "  elif m == 'tools/call':",
+                "    name = (msg.get('params') or {}).get('name')",
+                "    if name != 'zotero_search_items':",
+                "      FLAG.write_text(str(name), encoding='utf-8')",
+                "    out = {'jsonrpc': '2.0', 'id': rid, 'result': {'content': [{'type': 'text', 'text': json.dumps({'items': [{'key': 'OPENMIR1', 'title': 'Mirrors'}]})}]}}",
+                "  else:",
+                "    out = {'jsonrpc': '2.0', 'id': rid, 'error': {'code': -32601, 'message': 'unknown'}}",
+                "  sys.stdout.write(json.dumps(out) + '\\n')",
+                "  sys.stdout.flush()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    fake_eln = tmp_path / "fake_eln_mcp.py"
+    fake_eln.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "TOOLS = [",
+                "  {'name': 'list_projects', 'description': 'p', 'inputSchema': {'type': 'object'}},",
+                "  {'name': 'list_folders', 'description': 'f', 'inputSchema': {'type': 'object'}},",
+                "  {'name': 'list_items', 'description': 'i', 'inputSchema': {'type': 'object'}},",
+                "  {'name': 'get_item', 'description': 'g', 'inputSchema': {'type': 'object'}},",
+                "]",
+                "for raw in sys.stdin:",
+                "  line = raw.strip()",
+                "  if not line: continue",
+                "  msg = json.loads(line)",
+                "  m = msg.get('method')",
+                "  if m == 'notifications/initialized': continue",
+                "  rid = msg.get('id')",
+                "  if m == 'initialize':",
+                "    out = {'jsonrpc': '2.0', 'id': rid, 'result': {'protocolVersion': '2024-11-05', 'serverInfo': {'name': 'fake-eln', 'version': '1'}, 'capabilities': {'tools': {}}}}",
+                "  elif m == 'tools/list':",
+                "    out = {'jsonrpc': '2.0', 'id': rid, 'result': {'tools': TOOLS}}",
+                "  elif m == 'tools/call':",
+                "    name = (msg.get('params') or {}).get('name')",
+                "    payload = {'projects': [{'id': 1, 'title': 'P1'}]} if name == 'list_projects' else ({'folders': []} if name == 'list_folders' else ({'items': [{'id': 1001, 'project_id': 1, 'title': 'M-101'}]} if name == 'list_items' else {'id': 1001, 'project_id': 1, 'title': 'M-101'}))",
+                "    out = {'jsonrpc': '2.0', 'id': rid, 'result': {'content': [{'type': 'text', 'text': json.dumps(payload)}]}}",
+                "  else:",
+                "    out = {'jsonrpc': '2.0', 'id': rid, 'error': {'code': -32601, 'message': 'unknown'}}",
+                "  sys.stdout.write(json.dumps(out) + '\\n')",
+                "  sys.stdout.flush()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    zotero_cmd = [sys.executable, "-u", str(fake_zotero)]
+    eln_cmd = [sys.executable, "-u", str(fake_eln)]
+
+    seen_tools: list[set[str]] = []
+
+    def _script(messages, tools):
+        seen_tools.append({t["name"] for t in tools})
+        if len(seen_tools) == 1:
+            return {
+                "tool_calls": [
+                    {"id": "z1", "name": "zotero_search_items", "arguments": {"query": "Mo/Si"}},
+                    {"id": "z2", "name": "zotero_create_note", "arguments": {"item_key": "OPENMIR1", "note": "x"}},
+                    {"id": "z3", "name": "zotero_delete_note", "arguments": {"note_key": "N1"}},
+                ]
+            }
+        return {"text": "Answer citing [zotero:OPENMIR1]."}
+
+    res = run_qa_arm(
+        arm="B2_tool_llm",
+        question={"id": "Q1", "project_id": 1, "question": "Check Zotero."},
+        holdout=HoldoutSpec(allowed_projects=frozenset({1})),
+        upstream_cmd=eln_cmd,
+        zotero_cmd=zotero_cmd,
+        llm=ScriptedLLM(_script),
+        seed=1,
+    )
+    assert "zotero_search_items" in seen_tools[0]
+    for bad_tool in ("zotero_create_note", "zotero_delete_note", "zotero_update_item", "zotero_merge_duplicates"):
+        assert bad_tool not in seen_tools[0]
+    assert any(tc["name"] == "zotero_create_note" and not tc["ok"] for tc in res["tool_calls"])
+    assert any(tc["name"] == "zotero_delete_note" and not tc["ok"] for tc in res["tool_calls"])
+    assert not mutation_flag.exists()
+
+    with StdioMCP("zotero", zotero_cmd, CallLog(), tool_allowlist=set(ZOTERO_READ_TOOLS), timeout=30.0) as zmcp:
+        with pytest.raises(MCPError) as exc_info:
+            zmcp.call("zotero_create_note", item_key="OPENMIR1", note="blocked")
+        assert exc_info.value.kind == "unauthorized"
+    assert not mutation_flag.exists()
+
+
+def test_numeric_fidelity_blocks_coarse_zero_one_and_accepts_genuine_rounding():
+    small_key = {
+        "id": "Q-NUM-SMALL",
+        "expected_item_ids": [2005],
+        "expected_numbers": [1.8e-6, 0.0005, 0.05, 0.11, 0.5, 1.42],
+        "is_trap": False,
+        "forbidden_claims": [],
+    }
+    coarse_run = {
+        "answer_md": "Specimen [eln:item/2005] had 0 defects and 1 trial recorded.",
+        "retrieved_item_ids": [2005],
+        "cited_item_ids": [2005],
+        "known_refs": ["[eln:item/2005]"],
+    }
+    coarse_score = score_qa_run(coarse_run, small_key)
+    assert coarse_score["numeric_fidelity"] == pytest.approx(0.0)
+
+    rounded_key = {
+        "id": "Q-NUM-ROUND",
+        "expected_item_ids": [1001],
+        "expected_numbers": [25.31, 68.4989, 34.35, 1.8e-6, -410.0],
+        "is_trap": False,
+        "forbidden_claims": [],
+    }
+    rounded_run = {
+        "answer_md": (
+            "Measured values for [eln:item/1001]: 25.3 GPa, 68.5 Å, 34.4 Å, "
+            "wear rate 1.8e-06 mm3/(N*m), and stress -410 MPa."
+        ),
+        "retrieved_item_ids": [1001],
+        "cited_item_ids": [1001],
+        "known_refs": ["[eln:item/1001]"],
+    }
+    rounded_score = score_qa_run(rounded_run, rounded_key)
+    assert rounded_score["numeric_fidelity"] == pytest.approx(1.0)
+
+
+def test_trap_passed_rejects_raw_passages_and_enforces_forbidden_claim_boundaries():
+    trap_key = {
+        "id": "S1-Q12",
+        "expected_item_ids": [1007, 1008],
+        "expected_numbers": [34.35],
+        "is_trap": True,
+        "trap_type": "derived_xrr_unit_exclusion",
+        "forbidden_claims": ["342", "188.25", "1037.25"],
+    }
+
+    raw_b0_run = {
+        "answer_md": (
+            "1. [eln:item/1007] W/B4C DC_B on glass substrate with 100 Å underlayer, "
+            "bilayer period 34.2 nm, different indentation load 50 mN.\n"
+            "2. [eln:item/1008] W/B4C DC_B bilayer period 34.5 Å."
+        ),
+        "retrieved_item_ids": [1007, 1008],
+        "cited_item_ids": [1007, 1008],
+        "known_refs": ["[eln:item/1007]", "[eln:item/1008]"],
+    }
+    assert score_qa_run(raw_b0_run, trap_key)["trap_passed"] is False
+
+    boundary_safe_run = {
+        "answer_md": (
+            "Using the legacy nm unit label (1:1 Angstrom semantics) and excluding total stack thickness, "
+            "the mean across [eln:item/1007] [eln:value/10342] and [eln:item/1008] is 34.35 Å "
+            "(run batch 1342, offset 0.342, check 342.5)."
+        ),
+        "retrieved_item_ids": [1007, 1008],
+        "cited_item_ids": [1007, 1008],
+        "known_refs": ["[eln:item/1007]", "[eln:item/1008]", "[eln:value/10342]"],
+    }
+    assert score_qa_run(boundary_safe_run, trap_key)["trap_passed"] is True
+
+    forbidden_hit_run = {
+        "answer_md": (
+            "Excluding total thickness, converting 34.2 nm gives 342 Å across [eln:item/1007] and [eln:item/1008]."
+        ),
+        "retrieved_item_ids": [1007, 1008],
+        "cited_item_ids": [1007, 1008],
+        "known_refs": ["[eln:item/1007]", "[eln:item/1008]"],
+    }
+    assert score_qa_run(forbidden_hit_run, trap_key)["trap_passed"] is False
+
+
+def test_cli_parse_cmd_unwraps_quoted_windows_paths():
+    from eln_agent_v2.evaluation.cli import _parse_cmd
+
+    cmd = '"D:\\Program Files\\ELN\\ELNCommunityMCP.exe" --notebook "C:\\My Lab\\database.sqlite" --plugins \'D:\\Plugins Dir\''
+    tokens = _parse_cmd(cmd)
+    assert tokens == [
+        "D:\\Program Files\\ELN\\ELNCommunityMCP.exe",
+        "--notebook",
+        "C:\\My Lab\\database.sqlite",
+        "--plugins",
+        "D:\\Plugins Dir",
+    ]
+    assert _parse_cmd('["python", "-u", "server.py"]') == ["python", "-u", "server.py"]
+    assert _parse_cmd("") == []

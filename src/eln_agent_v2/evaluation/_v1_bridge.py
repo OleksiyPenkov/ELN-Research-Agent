@@ -61,6 +61,36 @@ def main() -> int:
                 return payload
 
         zotero_cmd: list[str] = list(cfg.get("zotero_cmd") or [])
+        zotero_read_tools = {
+            "zotero_search_items",
+            "zotero_semantic_search",
+            "zotero_advanced_search",
+            "zotero_search_by_tag",
+            "zotero_search_by_citation_key",
+            "zotero_get_item_metadata",
+            "zotero_get_item_fulltext",
+            "zotero_get_notes",
+            "zotero_search_notes",
+            "zotero_get_annotations",
+            "zotero_get_item_children",
+            "zotero_get_items_children",
+            "zotero_get_collections",
+            "zotero_get_collection_items",
+            "zotero_get_tags",
+            "zotero_get_recent",
+            "zotero_get_pdf_outline",
+            "zotero_list_libraries",
+            "zotero_list_feeds",
+            "zotero_get_feed_items",
+            "search",
+            "fetch",
+            "metadata",
+            "get_metadata",
+            "fulltext",
+            "get_fulltext",
+            "notes",
+            "get_notes",
+        }
 
         class _BridgeRuntime(Runtime):
             def open(self):
@@ -80,6 +110,7 @@ def main() -> int:
                             zotero_cmd,
                             self.log,
                             timeout=60.0,
+                            tool_allowlist=zotero_read_tools,
                         )
                     except (MCPError, OSError) as exc:
                         self.failures.append(f"Zotero MCP unavailable: {str(exc)[:300]}")

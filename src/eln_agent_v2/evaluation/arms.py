@@ -41,6 +41,39 @@ DISCOVERY_ARMS: tuple[str, ...] = (
     "V2_guarded",
 )
 
+ZOTERO_READ_TOOLS: frozenset[str] = frozenset(
+    {
+        "zotero_search_items",
+        "zotero_semantic_search",
+        "zotero_advanced_search",
+        "zotero_search_by_tag",
+        "zotero_search_by_citation_key",
+        "zotero_get_item_metadata",
+        "zotero_get_item_fulltext",
+        "zotero_get_notes",
+        "zotero_search_notes",
+        "zotero_get_annotations",
+        "zotero_get_item_children",
+        "zotero_get_items_children",
+        "zotero_get_collections",
+        "zotero_get_collection_items",
+        "zotero_get_tags",
+        "zotero_get_recent",
+        "zotero_get_pdf_outline",
+        "zotero_list_libraries",
+        "zotero_list_feeds",
+        "zotero_get_feed_items",
+        "search",
+        "fetch",
+        "metadata",
+        "get_metadata",
+        "fulltext",
+        "get_fulltext",
+        "notes",
+        "get_notes",
+    }
+)
+
 _V2_SRC_DIR = Path(__file__).resolve().parents[2]
 _V1_BRIDGE_PATH = Path(__file__).resolve().parent / "_v1_bridge.py"
 _MAX_B2_TURNS = 8
@@ -284,7 +317,7 @@ def _run_b2_tool_loop(
     if zotero_mcp is not None:
         for tool in zotero_mcp.list_tools():
             name = tool.get("name")
-            if name and name not in tool_server:
+            if name and name in ZOTERO_READ_TOOLS and name not in tool_server:
                 tool_defs.append(tool)
                 tool_server[name] = zotero_mcp
 
@@ -307,11 +340,22 @@ def _run_b2_tool_loop(
             final_json = resp.json_payload
             break
 
+        wire_tool_calls = [
+            {
+                "id": str(tc.get("id") or f"call_{idx}"),
+                "type": "function",
+                "function": {
+                    "name": str(tc.get("name") or ""),
+                    "arguments": json.dumps(dict(tc.get("arguments") or {}), ensure_ascii=False),
+                },
+            }
+            for idx, tc in enumerate(resp.tool_calls, start=1)
+        ]
         messages.append(
             {
                 "role": "assistant",
-                "content": resp.text,
-                "tool_calls": resp.tool_calls,
+                "content": resp.text or "",
+                "tool_calls": wire_tool_calls,
             }
         )
         for idx, tc in enumerate(resp.tool_calls, start=1):
@@ -357,10 +401,21 @@ def _run_b2_tool_loop(
                     "content": "Tool budget reached. Provide your final answer now without calling additional tools.",
                 }
             )
-            resp = llm.complete_tools(messages=messages, tools=[], system=system_prompt, seed=seed)
-            usage.append(resp.usage)
-            final_text = resp.text
-            final_json = resp.json_payload
+            if tool_defs:
+                resp = llm.complete_tools(messages=messages, tools=tool_defs, system=system_prompt, seed=seed)
+                usage.append(resp.usage)
+                final_text = resp.text
+                final_json = resp.json_payload
+            else:
+                payload_dict, u_final = llm.complete_json(
+                    prompt=json.dumps(messages, ensure_ascii=False),
+                    schema=_FLAT_RAG_SCHEMA,
+                    system=system_prompt,
+                    seed=seed,
+                )
+                usage.append(u_final)
+                final_json = payload_dict
+                final_text = str(payload_dict.get("direct_answer") or "")
 
     return (
         final_text,
@@ -569,7 +624,14 @@ def run_qa_arm(
             zotero_gw: ZoteroGateway | None = None
             if zotero_cmd:
                 zotero_mcp = stack.enter_context(
-                    StdioMCP("zotero", list(zotero_cmd), log, timeout=60.0, env=sub_env)
+                    StdioMCP(
+                        "zotero",
+                        list(zotero_cmd),
+                        log,
+                        timeout=60.0,
+                        env=sub_env,
+                        tool_allowlist=set(ZOTERO_READ_TOOLS),
+                    )
                 )
                 zotero_gw = ZoteroGateway(zotero_mcp)
 
@@ -820,7 +882,14 @@ def run_discovery_arm(
             zotero_gw: ZoteroGateway | None = None
             if zotero_cmd:
                 zotero_mcp = stack.enter_context(
-                    StdioMCP("zotero", list(zotero_cmd), log, timeout=60.0, env=sub_env)
+                    StdioMCP(
+                        "zotero",
+                        list(zotero_cmd),
+                        log,
+                        timeout=60.0,
+                        env=sub_env,
+                        tool_allowlist=set(ZOTERO_READ_TOOLS),
+                    )
                 )
                 zotero_gw = ZoteroGateway(zotero_mcp)
 

@@ -1,6 +1,12 @@
 from __future__ import annotations
 
-from eln_agent_v2.evaluation.arms import ARMS, DISCOVERY_ARMS, run_discovery_arm, run_qa_arm
+from eln_agent_v2.evaluation.arms import (
+    ARMS,
+    DISCOVERY_ARMS,
+    ZOTERO_READ_TOOLS,
+    run_discovery_arm,
+    run_qa_arm,
+)
 from eln_agent_v2.evaluation.blinded_forms import (
     DEFAULT_BLINDED_ARMS,
     BlindedPacketManifest,
@@ -19,6 +25,7 @@ __all__ = [
     "ARMS",
     "DEFAULT_BLINDED_ARMS",
     "DISCOVERY_ARMS",
+    "ZOTERO_READ_TOOLS",
     "BlindedPacketManifest",
     "build_blinded_packets",
     "cohen_kappa_quadratic",
