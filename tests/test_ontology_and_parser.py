@@ -5,12 +5,15 @@ from pathlib import Path
 
 import pytest
 
-from eln_agent_v2.llm import ScriptedLLM
+from eln_agent_v2.llm import ScriptedLLM, UsageRow
 from eln_agent_v2.ontology import (
+    STAGE2_REQUIRED_FIELDS,
     ExtractedAttribute,
     OntologyValidationError,
     load_ontology,
+    needs_stage2_extraction,
     parse_item_context,
+    parse_item_context_with_usage,
     verify_verbatim_span,
 )
 
@@ -375,5 +378,148 @@ def test_build_item_text_parses_properties_name_comments_without_m110_false_subs
     assert p_fields["anneal_temperature"] == (600.0, "C")
     assert p_fields["indentation_load"] == (50.0, "mN")
     assert p_rej == []
+
+
+def test_selective_stage2_triggers_only_on_sparse_or_unknown_items():
+    ont = load_ontology()
+    assert STAGE2_REQUIRED_FIELDS == frozenset({"substrate", "indentation_load", "anneal_temperature"})
+
+    complete_raw = {
+        "id": 601,
+        "title": "TiNiZr run",
+        "description": "TiNiZr on steel, load 50 mN, 400 C anneal, DC_B",
+    }
+    test_values = [{"id": 1, "rec_type": "TEST_RESULT", "value_type": "Hardness", "value": 25.3, "units": "GPa"}]
+    complete_s1, _ = parse_item_context(complete_raw, llm=None, ontology=ont)
+    assert needs_stage2_extraction(complete_raw, complete_s1, item_values=test_values) is False
+
+    llm_never = ScriptedLLM([])
+    attrs_complete, rej_complete, usage_complete = parse_item_context_with_usage(
+        complete_raw,
+        llm=llm_never,
+        ontology=ont,
+        selective=True,
+        item_values=test_values,
+        seed=7,
+    )
+    assert llm_never.calls == []
+    assert usage_complete is None
+    assert rej_complete == []
+    assert {a.field for a in attrs_complete} >= {"substrate", "indentation_load", "anneal_temperature", "sputter_mode"}
+
+    unknown_values = [{"rec_type": "Unknown", "value_type": "Hardness", "value": 25.3}]
+    assert needs_stage2_extraction(complete_raw, complete_s1, item_values=unknown_values) is True
+
+    u_unknown = UsageRow("stage2-mock", 40, 15, 0.05, 0.0002, 0)
+    llm_unknown = ScriptedLLM(
+        [
+            (
+                {
+                    "attributes": [
+                        {"field": "substrate", "value": "steel", "unit": None, "verbatim_span": "on steel"},
+                        {
+                            "field": "coating_thickness",
+                            "value": 3.2,
+                            "unit": "um",
+                            "verbatim_span": "fabricated thickness 3.2 um",
+                        },
+                    ]
+                },
+                u_unknown,
+            )
+        ]
+    )
+    attrs_unk, rej_unk, usage_unk = parse_item_context_with_usage(
+        complete_raw,
+        llm=llm_unknown,
+        ontology=ont,
+        selective=True,
+        item_values=unknown_values,
+        seed=7,
+    )
+    assert len(llm_unknown.calls) == 1
+    assert llm_unknown.calls[0]["seed"] == 7
+    assert usage_unk == u_unknown
+    assert [a.field for a in attrs_unk if a.stage == "llm"] == ["substrate"]
+    assert len(rej_unk) == 1
+    assert rej_unk[0]["field"] == "coating_thickness"
+    assert rej_unk[0]["reason"] == "span_not_found_in_source"
+
+    sparse_raw = {
+        "id": 602,
+        "title": "TiNiZr_9B#1.mit",
+        "description": "TiNiZr_9B#1.mit measured on sapphire plate after thermal cycle",
+    }
+    sparse_s1, _ = parse_item_context(sparse_raw, llm=None, ontology=ont)
+    assert needs_stage2_extraction(sparse_raw, sparse_s1, item_values=test_values) is True
+
+    u_sparse = UsageRow("stage2-mock", 35, 12, 0.04, 0.0001, 0)
+    llm_sparse = ScriptedLLM(
+        [
+            (
+                {
+                    "attributes": [
+                        {"field": "substrate", "value": "sapphire", "unit": None, "verbatim_span": "on sapphire plate"}
+                    ]
+                },
+                u_sparse,
+            )
+        ]
+    )
+    attrs_sparse, rej_sparse, usage_sparse = parse_item_context_with_usage(
+        sparse_raw,
+        llm=llm_sparse,
+        ontology=ont,
+        selective=True,
+        item_values=test_values,
+        seed=7,
+    )
+    assert len(llm_sparse.calls) == 1
+    assert llm_sparse.calls[0]["seed"] == 7
+    assert usage_sparse == u_sparse
+    assert rej_sparse == []
+    assert any(a.stage == "llm" and a.field == "substrate" and a.value == "sapphire" for a in attrs_sparse)
+
+    empty_raw = {"id": 603, "title": "  ", "description": ""}
+    assert needs_stage2_extraction(empty_raw, [], item_values=unknown_values) is False
+    llm_empty = ScriptedLLM([])
+    attrs_empty, rej_empty, usage_empty = parse_item_context_with_usage(
+        empty_raw,
+        llm=llm_empty,
+        ontology=ont,
+        selective=True,
+        item_values=unknown_values,
+        seed=7,
+    )
+    assert llm_empty.calls == []
+    assert usage_empty is None
+    assert attrs_empty == []
+    assert rej_empty == []
+
+    missing_one_raw = {
+        "id": 604,
+        "title": "Partial context",
+        "description": "TiNiZr on steel, load 50 mN, DC_B",
+    }
+    missing_one_s1, _ = parse_item_context(missing_one_raw, llm=None, ontology=ont)
+    assert needs_stage2_extraction(missing_one_raw, missing_one_s1, item_values=test_values) is True
+
+    nested_unknown_raw = {**complete_raw, "values": [{"rec_type": "unknown", "value": 25.0}]}
+    assert needs_stage2_extraction(nested_unknown_raw, complete_s1) is True
+    assert needs_stage2_extraction(nested_unknown_raw, complete_s1, item_values=test_values) is False
+
+    u_nonselective = UsageRow("stage2-mock", 20, 8, 0.02, 0.0001, 0)
+    llm_nonselective = ScriptedLLM([({"attributes": []}, u_nonselective)])
+    _, _, usage_nonselective = parse_item_context_with_usage(
+        complete_raw,
+        llm=llm_nonselective,
+        ontology=ont,
+        selective=False,
+        item_values=test_values,
+        seed=9,
+    )
+    assert len(llm_nonselective.calls) == 1
+    assert llm_nonselective.calls[0]["seed"] == 9
+    assert usage_nonselective == u_nonselective
 
 

@@ -779,5 +779,327 @@ def test_prefixed_bracketed_citations_extract_full_ids_without_backtracking():
     assert rep_bad.hallucinated_citations == ["eln:item/99999"]
 
 
+def test_interactive_v2_selective_stage2_feeds_comparability_and_logs_usage():
+    ontology = load_ontology()
+    proj = HarvestedProject(
+        project_id=55,
+        project_title="Prose Context Study",
+        items=[
+            {
+                "id": 801,
+                "project_id": 55,
+                "title": "Ceramic base run",
+                "description": "ceramic Al2O3 base plate, half-millinewton probe",
+                "material": "TiAlN",
+            },
+            {
+                "id": 802,
+                "project_id": 55,
+                "title": "Steel control run",
+                "description": "TiAlN on steel, load 50 mN, 400 C anneal, DC_B",
+                "material": "TiAlN",
+            },
+        ],
+        values_by_item={
+            801: [
+                {
+                    "id": 501,
+                    "item_id": 801,
+                    "value_type": "Hardness",
+                    "rec_type": "TEST_RESULT",
+                    "value": 24.5,
+                    "units": "GPa",
+                }
+            ],
+            802: [
+                {
+                    "id": 502,
+                    "item_id": 802,
+                    "value_type": "Hardness",
+                    "rec_type": "TEST_RESULT",
+                    "value": 18.2,
+                    "units": "GPa",
+                }
+            ],
+        },
+        series=[],
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="stage2int55",
+    )
+    gateway = _FakeElnGateway([proj])
+
+    stage2_usage = UsageRow("stage2-parser", 45, 18, 0.04, 0.0003, 0)
+    synth_usage = UsageRow("synth-model", 120, 40, 0.12, 0.0012, 0)
+
+    llm = ScriptedLLM(
+        [
+            (
+                {
+                    "attributes": [
+                        {
+                            "field": "substrate",
+                            "value": "Al2O3",
+                            "unit": None,
+                            "verbatim_span": "ceramic Al2O3 base plate",
+                        },
+                        {
+                            "field": "indentation_load",
+                            "value": 0.5,
+                            "unit": "mN",
+                            "verbatim_span": "half-millinewton probe",
+                        },
+                    ]
+                },
+                stage2_usage,
+            ),
+            (
+                {
+                    "direct_answer": (
+                        "TiAlN on Al2O3 measured 24.5 GPa [eln:value/501] and TiAlN on steel measured "
+                        "18.2 GPa [eln:value/502]; they are not comparable due to substrate and indentation_load differences."
+                    ),
+                    "evidence_table_md": "",
+                    "scope_limitations_md": "- Al2O3 and steel runs differ in substrate and load.",
+                },
+                synth_usage,
+            ),
+        ]
+    )
+
+    res = run_interactive_v2(
+        question="Compare TiAlN hardness on Al2O3 vs steel.",
+        project_id=55,
+        llm=llm,
+        gateway=gateway,
+        zotero=None,
+        ontology=ontology,
+        guarded=True,
+        student_blind=False,
+        seed=11,
+        enable_stage2_parser=True,
+    )
+
+    assert len(llm.calls) == 2
+    assert llm.calls[0]["seed"] == 11
+    assert llm.calls[1]["seed"] == 11
+    assert "ceramic Al2O3 base plate" in llm.calls[0]["prompt"]
+    rec_801 = next(r for r in res.evidence if r.item_id == 801)
+    assert rec_801.substrate == "Al2O3"
+    assert rec_801.conditions["indentation_load"] == (0.5, "mN")
+    assert len(res.pairs) == 1
+    assert res.pairs[0].status == "not_comparable"
+    assert "substrate" in res.pairs[0].mismatch_factors
+    assert "indentation_load" in res.pairs[0].mismatch_factors
+    assert res.usage == [stage2_usage, synth_usage]
+    assert res.guard_report.ok is True
+
+    def failing_stage2_then_ok_synth(prompt: str, schema: dict[str, Any]):
+        if "attributes" in (schema.get("properties") or {}):
+            raise ValueError("malformed stage2 JSON")
+        return (
+            {
+                "direct_answer": "TiAlN measured 24.5 GPa [eln:value/501] and 18.2 GPa [eln:value/502].",
+                "evidence_table_md": "",
+                "scope_limitations_md": "- Stage-2 fallback test.",
+            },
+            synth_usage,
+        )
+
+    res_err = run_interactive_v2(
+        question="Compare TiAlN hardness.",
+        project_id=55,
+        llm=ScriptedLLM(failing_stage2_then_ok_synth),
+        gateway=gateway,
+        zotero=None,
+        ontology=ontology,
+        guarded=False,
+        student_blind=False,
+        seed=11,
+        enable_stage2_parser=True,
+    )
+    assert len(res_err.evidence) == 2
+    rec_802 = next(r for r in res_err.evidence if r.item_id == 802)
+    assert rec_802.substrate == "steel"
+    assert res_err.usage == [synth_usage]
+
+
+def test_stage1_wins_on_ties_and_discovery_arms_forward_stage2(monkeypatch: pytest.MonkeyPatch):
+    import contextlib
+    import inspect
+    import json
+
+    import eln_agent_v2.evaluation.arms as arms_mod
+    from eln_agent_v2.evaluation.arms import run_discovery_arm, run_qa_arm
+    from eln_agent_v2.gateway.holdout import HoldoutSpec
+    from eln_agent_v2.workflows import DiscoveryV2Result, run_discovery_v2
+
+    assert inspect.signature(run_qa_arm).parameters["enable_stage2_parser"].default is False
+    assert inspect.signature(run_discovery_arm).parameters["enable_stage2_parser"].default is False
+
+    ontology = load_ontology()
+    proj = HarvestedProject(
+        project_id=56,
+        project_title="Tie Winner and Discovery Stage-2",
+        items=[
+            {
+                "id": 901,
+                "project_id": 56,
+                "title": "Steel tie run",
+                "description": "TiAlN on steel, load 50 mN, 400 C anneal, two-point-four micrometers film",
+                "material": "TiAlN",
+            }
+        ],
+        values_by_item={
+            901: [
+                {
+                    "id": 601,
+                    "item_id": 901,
+                    "value_type": "Hardness",
+                    "rec_type": "Unknown",
+                    "value": 21.0,
+                    "units": "GPa",
+                }
+            ]
+        },
+        series=[],
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="tie56",
+    )
+
+    class _SingleProjGateway(_FakeElnGateway):
+        def harvest_project(self, project_id: int) -> HarvestedProject:
+            return proj
+
+    gateway = _SingleProjGateway([proj])
+    s2_usage = UsageRow("stage2-disc", 40, 15, 0.03, 0.0002, 0)
+    disc_usage = UsageRow("disc-model", 200, 90, 0.2, 0.002, 0)
+
+    llm = ScriptedLLM(
+        [
+            (
+                {
+                    "attributes": [
+                        {"field": "substrate", "value": "alloy_steel", "unit": None, "verbatim_span": "on steel"},
+                        {
+                            "field": "coating_thickness",
+                            "value": 2.4,
+                            "unit": "um",
+                            "verbatim_span": "two-point-four micrometers",
+                        },
+                    ]
+                },
+                s2_usage,
+            ),
+            (
+                {
+                    "proposals": [
+                        {
+                            "statement": "TiAlN on steel retains 21.0 GPa hardness at 50 mN and 400 C [eln:value/601].",
+                            "mechanism": "2.4 um film resists cracking on steel.",
+                            "supporting_eln_ids": ["[eln:item/901]"],
+                            "literature_anchors": [],
+                            "confounders_and_controls": ["Hold steel substrate, 50 mN load, and 400 C anneal fixed."],
+                            "predicted_direction_or_range": "21.0 GPa.",
+                            "falsification_criterion": "Refuted if repeat hardness falls below 19.0 GPa.",
+                        }
+                    ]
+                },
+                disc_usage,
+            ),
+        ]
+    )
+
+    dres = run_discovery_v2(
+        project_id=56,
+        llm=llm,
+        gateway=gateway,
+        zotero=None,
+        ontology=ontology,
+        guarded=True,
+        seed=13,
+        enable_stage2_parser=True,
+    )
+
+    assert len(llm.calls) == 2
+    assert llm.calls[0]["seed"] == 13
+    assert llm.calls[1]["seed"] == 13
+    assert dres.usage == [s2_usage, disc_usage]
+    assert len(dres.proposals) == 1
+
+    prompt_payload = json.loads(llm.calls[1]["prompt"])
+    assert prompt_payload["evidence"][0]["substrate"] == "steel"
+    assert prompt_payload["evidence"][0]["conditions"]["coating_thickness"] == {"value": 2.4, "unit": "um"}
+    extracted = prompt_payload["item_notes"][0]["extracted_context"]
+    substrates = [e["value"] for e in extracted if e["field"] == "substrate"]
+    assert substrates == ["steel"]
+    assert any(e["field"] == "coating_thickness" and e["value"] == 2.4 for e in extracted)
+
+    @contextlib.contextmanager
+    def _dummy_mcp(*args, **kwargs):
+        yield object()
+
+    qa_forwarded: list[tuple[bool, bool]] = []
+    disc_forwarded: list[tuple[bool, bool]] = []
+
+    def _stub_interactive(**kwargs):
+        qa_forwarded.append((kwargs["guarded"], kwargs["enable_stage2_parser"]))
+        return InteractiveV2Result(
+            question=kwargs["question"],
+            direct_answer="ok",
+            evidence_table_md="",
+            scope_limitations_md="",
+            full_markdown="ok",
+            evidence=[],
+            pairs=[],
+            derived=[],
+            guard_report=GuardReport(True, [], [], [], []),
+            retry_count=0,
+            usage=[],
+        )
+
+    def _stub_discovery(**kwargs):
+        disc_forwarded.append((kwargs["guarded"], kwargs["enable_stage2_parser"]))
+        return DiscoveryV2Result(
+            project_id=kwargs["project_id"],
+            proposals=[],
+            rejected_proposals=[],
+            clusters_scanned=0,
+            series_scanned=0,
+            hypotheses_scanned=0,
+            usage=[],
+        )
+
+    monkeypatch.setattr(arms_mod, "StdioMCP", _dummy_mcp)
+    monkeypatch.setattr(arms_mod, "run_interactive_v2", _stub_interactive)
+    monkeypatch.setattr(arms_mod, "run_discovery_v2", _stub_discovery)
+
+    for arm_name, expected_guarded in (("V2_unguarded", False), ("V2_guarded", True)):
+        for flag in (False, True):
+            run_qa_arm(
+                arm=arm_name,
+                question={"id": "Q", "project_id": 56, "question": "q"},
+                holdout=HoldoutSpec(),
+                upstream_cmd=["dummy"],
+                zotero_cmd=[],
+                llm=ScriptedLLM([]),
+                seed=3,
+                enable_stage2_parser=flag,
+            )
+            run_discovery_arm(
+                arm=arm_name,
+                target={"id": "D", "project_id": 56, "target_prompt": "t"},
+                holdout=HoldoutSpec(),
+                upstream_cmd=["dummy"],
+                zotero_cmd=[],
+                llm=ScriptedLLM([]),
+                seed=3,
+                enable_stage2_parser=flag,
+            )
+            assert qa_forwarded[-1] == (expected_guarded, flag)
+            assert disc_forwarded[-1] == (expected_guarded, flag)
+
+
 
 

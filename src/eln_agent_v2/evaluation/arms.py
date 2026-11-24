@@ -563,6 +563,7 @@ def run_qa_arm(
     zotero_cmd: list[str],
     llm: LLMProtocol,
     seed: int = 1,
+    enable_stage2_parser: bool = False,
 ) -> dict[str, Any]:
     if arm not in ARMS:
         raise ValueError(f"Unknown QA arm: {arm!r}. Expected one of {ARMS}")
@@ -797,6 +798,7 @@ def run_qa_arm(
                 guarded=guarded,
                 student_blind=False,
                 seed=seed,
+                enable_stage2_parser=enable_stage2_parser,
             )
             retrieved_items = sorted({rec.item_id for rec in res.evidence})
             halluc_norm = {_normalize_ref(h) for h in res.guard_report.hallucinated_citations}
@@ -840,6 +842,7 @@ def run_discovery_arm(
     zotero_cmd: list[str],
     llm: LLMProtocol,
     seed: int = 1,
+    enable_stage2_parser: bool = False,
 ) -> dict[str, Any]:
     if arm in ("B0_semantic", "B1_flat_rag"):
         raise ValueError(f"Arm {arm!r} is a QA-only baseline and does not support autonomous discovery.")
@@ -976,6 +979,7 @@ def run_discovery_arm(
                 guarded=guarded,
                 student_blind=False,
                 seed=seed,
+                enable_stage2_parser=enable_stage2_parser,
             )
             proposals = [asdict(p) for p in dres.proposals]
             rejected = [asdict(p) for p in dres.rejected_proposals]

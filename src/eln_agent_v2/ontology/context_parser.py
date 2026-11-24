@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from eln_agent_v2.llm import LLMProtocol
+from eln_agent_v2.llm import LLMProtocol, UsageRow
 from eln_agent_v2.ontology.loader import Ontology
+
+STAGE2_REQUIRED_FIELDS: frozenset[str] = frozenset({"substrate", "indentation_load", "anneal_temperature"})
 
 _WS_RE = re.compile(r"\s+")
 _NUM = r"([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)"
@@ -461,28 +464,64 @@ def _validate_stage2_entry(
     )
 
 
-def parse_item_context(
+def _has_unknown_source_value(values: Any) -> bool:
+    if not isinstance(values, (list, tuple)):
+        return False
+    for entry in values:
+        if not isinstance(entry, Mapping):
+            continue
+        raw_rt = entry.get("rec_type")
+        if raw_rt is None:
+            return True
+        rec_type = str(raw_rt).strip()
+        if not rec_type or rec_type.casefold() == "unknown":
+            return True
+    return False
+
+
+def needs_stage2_extraction(
+    raw_item: dict[str, Any],
+    stage1_attrs: list[ExtractedAttribute],
+    item_values: list[dict[str, Any]] | None = None,
+) -> bool:
+    if not _build_item_text(raw_item).strip():
+        return False
+    values = item_values if item_values is not None else raw_item.get("values")
+    if _has_unknown_source_value(values):
+        return True
+    found_fields = {attr.field for attr in stage1_attrs}
+    return not STAGE2_REQUIRED_FIELDS.issubset(found_fields)
+
+
+def parse_item_context_with_usage(
     raw_item: dict[str, Any],
     llm: LLMProtocol | None,
     ontology: Ontology,
-) -> tuple[list[ExtractedAttribute], list[dict[str, Any]]]:
+    *,
+    selective: bool = False,
+    item_values: list[dict[str, Any]] | None = None,
+    seed: int | None = None,
+) -> tuple[list[ExtractedAttribute], list[dict[str, Any]], UsageRow | None]:
     item_id = _extract_item_id(raw_item)
     item_text = _build_item_text(raw_item)
     attrs = _extract_stage1(item_text, item_id)
     rejected: list[dict[str, Any]] = []
 
     if llm is None or not item_text.strip():
-        return attrs, rejected
+        return attrs, rejected, None
+    if selective and not needs_stage2_extraction(raw_item, attrs, item_values=item_values):
+        return attrs, rejected, None
 
-    payload, _usage = llm.complete_json(
+    payload, usage = llm.complete_json(
         prompt=item_text,
         schema=_STAGE2_SCHEMA,
         system=_stage2_system_prompt(ontology),
+        seed=seed,
     )
 
     if not isinstance(payload, dict) or not isinstance(payload.get("attributes"), list):
         rejected.append({"raw": payload, "reason": "invalid_payload_structure"})
-        return attrs, rejected
+        return attrs, rejected, usage
 
     for entry in payload["attributes"]:
         accepted, rej = _validate_stage2_entry(entry, item_text, item_id, ontology)
@@ -491,4 +530,18 @@ def parse_item_context(
         elif rej is not None:
             rejected.append(rej)
 
+    return attrs, rejected, usage
+
+
+def parse_item_context(
+    raw_item: dict[str, Any],
+    llm: LLMProtocol | None,
+    ontology: Ontology,
+) -> tuple[list[ExtractedAttribute], list[dict[str, Any]]]:
+    attrs, rejected, _ = parse_item_context_with_usage(
+        raw_item,
+        llm,
+        ontology,
+        selective=False,
+    )
     return attrs, rejected

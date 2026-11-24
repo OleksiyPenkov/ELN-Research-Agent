@@ -6,11 +6,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from eln_agent_v2.gateway.eln_gateway import ElnGateway, HarvestedProject
 from eln_agent_v2.gateway.zotero_gateway import ZoteroGateway
 from eln_agent_v2.llm import LLMProtocol, UsageRow
 from eln_agent_v2.mcp_client import MCPError
-from eln_agent_v2.ontology import Ontology, parse_item_context
+from eln_agent_v2.ontology import ExtractedAttribute, Ontology, parse_item_context_with_usage
 from eln_agent_v2.reasoning import (
     DerivedCalc,
     DerivedMetric,
@@ -76,8 +78,43 @@ def _coerce_float(val: Any) -> float | None:
 def _extract_item_context(
     item: dict[str, Any],
     ontology: Ontology,
-) -> tuple[dict[str, str | None], dict[str, tuple[float | str, str | None]], float | None]:
-    attrs, _ = parse_item_context(item, llm=None, ontology=ontology)
+    *,
+    llm: LLMProtocol | None = None,
+    selective: bool = True,
+    item_values: list[dict[str, Any]] | None = None,
+    seed: int | None = None,
+) -> tuple[
+    dict[str, str | None],
+    dict[str, tuple[float | str, str | None]],
+    float | None,
+    list[ExtractedAttribute],
+    UsageRow | None,
+]:
+    if llm is not None:
+        try:
+            attrs, _, usage = parse_item_context_with_usage(
+                item,
+                llm=llm,
+                ontology=ontology,
+                selective=selective,
+                item_values=item_values,
+                seed=seed,
+            )
+        except (ValueError, RuntimeError, TimeoutError, OSError, httpx.HTTPError):
+            attrs, _, usage = parse_item_context_with_usage(
+                item,
+                llm=None,
+                ontology=ontology,
+                selective=False,
+            )
+    else:
+        attrs, _, usage = parse_item_context_with_usage(
+            item,
+            llm=None,
+            ontology=ontology,
+            selective=False,
+        )
+
     top: dict[str, str | None] = {
         "substrate": None,
         "underlayer": None,
@@ -94,23 +131,30 @@ def _extract_item_context(
         if spec.role not in {"condition", "metadata"}:
             continue
         if resolved in top:
-            top[resolved] = str(attr.value)
+            if top[resolved] is None:
+                top[resolved] = str(attr.value)
         elif resolved == "std_dev":
-            num = _coerce_float(attr.value)
-            if num is not None:
-                std_dev = num
+            if std_dev is None:
+                num = _coerce_float(attr.value)
+                if num is not None:
+                    std_dev = num
         else:
-            conds[resolved] = (attr.value, attr.unit)
-    return top, conds, std_dev
+            conds.setdefault(resolved, (attr.value, attr.unit))
+    return top, conds, std_dev, attrs, usage
 
 
-def _build_evidence_and_refs(
+def _harvest_evidence_and_context(
     projects: list[HarvestedProject],
     gateway: ElnGateway,
     ontology: Ontology,
-) -> tuple[list[EvidenceRecord], set[str]]:
+    *,
+    llm: LLMProtocol | None = None,
+    seed: int | None = None,
+) -> tuple[list[EvidenceRecord], set[str], dict[int, list[ExtractedAttribute]], list[UsageRow]]:
     evidence: list[EvidenceRecord] = []
     known_refs: set[str] = set()
+    attrs_by_item: dict[int, list[ExtractedAttribute]] = {}
+    stage2_usage: list[UsageRow] = []
 
     for proj in projects:
         items_by_id: dict[int, dict[str, Any]] = {}
@@ -136,9 +180,20 @@ def _build_evidence_and_refs(
         measurement_rows_by_item: dict[int, list[tuple[dict[str, Any], str, float, str, str]]] = {}
 
         for iid, item in items_by_id.items():
-            top, conds, item_std = _extract_item_context(item, ontology)
+            item_values = proj.values_by_item.get(iid, [])
+            top, conds, item_std, item_attrs, s2_usage = _extract_item_context(
+                item,
+                ontology,
+                llm=llm,
+                selective=True,
+                item_values=item_values,
+                seed=seed,
+            )
+            attrs_by_item[iid] = item_attrs
+            if s2_usage is not None:
+                stage2_usage.append(s2_usage)
             measurement_rows: list[tuple[dict[str, Any], str, float, str, str]] = []
-            for v in proj.values_by_item.get(iid, []):
+            for v in item_values:
                 val_id = v.get("id") if "id" in v else v.get("value_id")
                 if val_id is not None:
                     known_refs.add(f"[eln:value/{int(val_id)}]")
@@ -255,6 +310,15 @@ def _build_evidence_and_refs(
                     )
                 )
 
+    return evidence, known_refs, attrs_by_item, stage2_usage
+
+
+def _build_evidence_and_refs(
+    projects: list[HarvestedProject],
+    gateway: ElnGateway,
+    ontology: Ontology,
+) -> tuple[list[EvidenceRecord], set[str]]:
+    evidence, known_refs, _, _ = _harvest_evidence_and_context(projects, gateway, ontology)
     return evidence, known_refs
 
 
@@ -581,9 +645,16 @@ def run_interactive_v2(
     guarded: bool = True,
     student_blind: bool = False,
     seed: int | None = None,
+    enable_stage2_parser: bool = False,
 ) -> InteractiveV2Result:
     projects = gateway.harvest_projects(project_id=project_id)
-    evidence, known_refs = _build_evidence_and_refs(projects, gateway, ontology)
+    evidence, known_refs, _, stage2_usage = _harvest_evidence_and_context(
+        projects,
+        gateway,
+        ontology,
+        llm=llm if enable_stage2_parser else None,
+        seed=seed,
+    )
     zotero_anchors = _fetch_zotero_anchors(question, zotero, known_refs)
     pairs = _compute_pairs(evidence, ontology)
     derived = _compute_derived(evidence, ontology)
@@ -600,7 +671,7 @@ def run_interactive_v2(
         ontology=ontology,
     )
 
-    usage: list[UsageRow] = []
+    usage: list[UsageRow] = list(stage2_usage)
     payload, u1 = llm.complete_json(
         prompt=base_prompt,
         schema=_SYNTHESIS_SCHEMA,

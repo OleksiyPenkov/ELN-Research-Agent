@@ -12,7 +12,7 @@ from eln_agent_v2.gateway.eln_gateway import ElnGateway, HarvestedProject
 from eln_agent_v2.gateway.zotero_gateway import ZoteroGateway
 from eln_agent_v2.llm import LLMProtocol, UsageRow
 from eln_agent_v2.mcp_client import MCPError
-from eln_agent_v2.ontology import Ontology, parse_item_context, verify_verbatim_span
+from eln_agent_v2.ontology import ExtractedAttribute, Ontology, parse_item_context, verify_verbatim_span
 from eln_agent_v2.reasoning import (
     DerivedCalc,
     DerivedMetric,
@@ -48,10 +48,10 @@ from eln_agent_v2.reasoning.guards import (
     _rounding_tolerance,
 )
 from eln_agent_v2.workflows.interactive import (
-    _build_evidence_and_refs,
     _coerce_float,
     _compute_derived,
     _compute_pairs,
+    _harvest_evidence_and_context,
 )
 
 PROMPT_PATH = Path(__file__).resolve().parents[3] / "prompts" / "autonomous-discovery-v1.0.md"
@@ -366,6 +366,7 @@ def _summarize_item_notes(
     values_by_item: Mapping[int, list[dict[str, Any]]],
     ontology: Ontology,
     known_refs: set[str],
+    context_attrs_by_item: Mapping[int, list[ExtractedAttribute]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[int, list[float]]]:
     summaries: list[dict[str, Any]] = []
     item_context_nums: dict[int, list[float]] = {}
@@ -376,15 +377,23 @@ def _summarize_item_notes(
         ref = f"[eln:item/{iid}]"
         known_refs.add(ref)
 
-        attrs, _ = parse_item_context(item, llm=None, ontology=ontology)
+        if context_attrs_by_item is not None and iid in context_attrs_by_item:
+            attrs = context_attrs_by_item[iid]
+        else:
+            attrs, _ = parse_item_context(item, llm=None, ontology=ontology)
         extracted_summary: list[dict[str, Any]] = []
         nums: list[float] = []
+        seen_fields: set[str] = set()
         for attr in attrs:
+            resolved = ontology.resolve_quantity(attr.field)
+            field_key = resolved if resolved is not None else attr.field
+            if field_key in seen_fields:
+                continue
+            seen_fields.add(field_key)
             extracted_summary.append({"field": attr.field, "value": attr.value, "unit": attr.unit})
             num = _coerce_float(attr.value)
             if num is not None:
                 nums.append(num)
-                resolved = ontology.resolve_quantity(attr.field)
                 if resolved is not None and ontology.quantities[resolved].value_type == "numeric":
                     try:
                         nv, _ = ontology.normalize_value(resolved, num, attr.unit)
@@ -1090,18 +1099,31 @@ def run_discovery_v2(
     guarded: bool = True,
     student_blind: bool = False,
     seed: int | None = None,
+    enable_stage2_parser: bool = False,
 ) -> DiscoveryV2Result:
     limit = max(0, int(max_proposals))
     project = gateway.harvest_project(project_id)
 
-    evidence, known_refs = _build_evidence_and_refs([project], gateway, ontology)
+    evidence, known_refs, context_attrs_by_item, stage2_usage = _harvest_evidence_and_context(
+        [project],
+        gateway,
+        ontology,
+        llm=llm if enable_stage2_parser else None,
+        seed=seed,
+    )
     pairs = _compute_pairs(evidence, ontology)
     derived = _compute_derived(evidence, ontology)
     clusters = _build_clusters(evidence, ontology)
     ref_to_item_id = _build_ref_to_item_id(project, evidence)
     series_summary, series_by_id = _summarize_series(project.series, known_refs)
     hypotheses_summary, hypotheses_by_id = _summarize_hypotheses(project.hypotheses, known_refs)
-    item_notes, item_context_nums = _summarize_item_notes(project.items, project.values_by_item, ontology, known_refs)
+    item_notes, item_context_nums = _summarize_item_notes(
+        project.items,
+        project.values_by_item,
+        ontology,
+        known_refs,
+        context_attrs_by_item=context_attrs_by_item,
+    )
     zotero_items, zotero_corpus = _fetch_zotero_evidence(project, evidence, target_prompt, zotero, known_refs)
 
     if limit == 0:
@@ -1112,7 +1134,7 @@ def run_discovery_v2(
             clusters_scanned=len(clusters),
             series_scanned=len(project.series),
             hypotheses_scanned=len(project.hypotheses),
-            usage=[],
+            usage=list(stage2_usage),
         )
 
     system_prompt = _load_prompt_template()
@@ -1139,7 +1161,7 @@ def run_discovery_v2(
         system=system_prompt,
         seed=seed,
     )
-    usage = [u1]
+    usage = [*stage2_usage, u1]
     candidates = _parse_candidate_proposals(raw_response)
 
     if student_blind:
