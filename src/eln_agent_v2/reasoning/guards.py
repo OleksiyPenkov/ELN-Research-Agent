@@ -254,6 +254,7 @@ def _collect_allowed_numbers(
     derived: list[DerivedMetric],
     pairs: list[PairVerdict],
     ontology: Ontology,
+    extra_allowed_numbers: Iterable[float | int] | None = None,
 ) -> list[float]:
     allowed: list[float] = []
 
@@ -324,6 +325,10 @@ def _collect_allowed_numbers(
     for pair in pairs:
         add_num(pair.numeric_gap)
 
+    if extra_allowed_numbers is not None:
+        for extra in extra_allowed_numbers:
+            add_num(extra)
+
     return allowed
 
 
@@ -348,6 +353,7 @@ def _check_ungrounded_numbers(
     derived: list[DerivedMetric],
     pairs: list[PairVerdict],
     ontology: Ontology,
+    extra_allowed_numbers: Iterable[float | int] | None = None,
 ) -> list[str]:
     target = _extract_numeric_target(draft_md).replace("\u2212", "-")
     masked = _ANY_HEADING_RE.sub("", target)
@@ -368,7 +374,7 @@ def _check_ungrounded_numbers(
     ):
         masked = pat.sub(" ", masked)
 
-    allowed = _collect_allowed_numbers(evidence, derived, pairs, ontology)
+    allowed = _collect_allowed_numbers(evidence, derived, pairs, ontology, extra_allowed_numbers)
     ungrounded: list[str] = []
 
     for m in _NUMERIC_LITERAL_RE.finditer(masked):
@@ -489,9 +495,10 @@ def verify_synthesis(
     student_blind: bool = False,
     *,
     ontology: Ontology | None = None,
+    extra_allowed_numbers: Iterable[float | int] | None = None,
 ) -> GuardReport:
     ont = ontology if ontology is not None else _default_ontology()
-    ungrounded = _check_ungrounded_numbers(draft_md, evidence, derived, pairs, ont)
+    ungrounded = _check_ungrounded_numbers(draft_md, evidence, derived, pairs, ont, extra_allowed_numbers)
     hallucinated = _check_citations(draft_md, evidence, derived, known_refs)
     false_contradictions = _check_false_contradictions(draft_md, evidence, pairs)
     leaked = _find_leaked_paths(draft_md) if student_blind else []

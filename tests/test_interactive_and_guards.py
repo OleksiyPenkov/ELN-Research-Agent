@@ -1302,7 +1302,7 @@ def test_interactive_v2_multi_item_comparison_caps_pairs_and_exposes_series():
     llm = ScriptedLLM(
         [
             {
-                "direct_answer": "[eln:series/1] planned cell is 160 W [eln:item/1002]; [eln:item/1015] uses RF mode.",
+                "direct_answer": "[eln:series/1] planned cell is 160 W and 0.5 Pa [eln:item/1002]; [eln:item/1015] uses RF mode.",
                 "evidence_table_md": "",
                 "scope_limitations_md": "- DC_B and RF items are not comparable due to sputter_mode.",
             }
@@ -1320,6 +1320,8 @@ def test_interactive_v2_multi_item_comparison_caps_pairs_and_exposes_series():
         student_blind=False,
     )
 
+    assert res.guard_report.ok is True
+    assert res.retry_count == 0
     assert len(res.pairs) > 100
     prompt_payload = json.loads(llm.calls[0]["prompt"])
     prompt_pairs = prompt_payload["pairs"]
@@ -1337,6 +1339,167 @@ def test_interactive_v2_multi_item_comparison_caps_pairs_and_exposes_series():
     assert len(planned_rows) == 1
     assert 160 in planned_rows[0]["values"].values()
     assert 0.5 in planned_rows[0]["values"].values()
+
+
+def test_interactive_v2_multi_project_explicit_lookup_drops_unrelated_projects():
+    ontology = load_ontology()
+    p1 = HarvestedProject(
+        project_id=1,
+        project_title="X-Ray Mirrors",
+        items=[
+            {
+                "id": 1001,
+                "project_id": 1,
+                "title": "M-101 Mo/Si",
+                "description": "Mo/Si deposited by DC_B on glass.",
+                "material": "Mo/Si",
+            },
+            {
+                "id": 1002,
+                "project_id": 1,
+                "title": "M-102 Mo/Si",
+                "description": "Mo/Si deposited by DC_B on glass.",
+                "material": "Mo/Si",
+            },
+        ],
+        values_by_item={
+            1001: [{"id": 11, "item_id": 1001, "value_type": "Period", "rec_type": "TEST_RESULT", "value": 68.4, "units": "Å"}],
+            1002: [{"id": 12, "item_id": 1002, "value_type": "Period", "rec_type": "TEST_RESULT", "value": 69.1, "units": "Å"}],
+        },
+        series=[],
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="mp1",
+    )
+    p2 = HarvestedProject(
+        project_id=2,
+        project_title="Single-Item Unrelated Project",
+        items=[
+            {
+                "id": 2001,
+                "project_id": 2,
+                "title": "T-01 BN/DLC",
+                "description": "BN/DLC coating on steel.",
+                "material": "BN/DLC",
+            }
+        ],
+        values_by_item={
+            2001: [{"id": 21, "item_id": 2001, "value_type": "Hardness", "rec_type": "TEST_RESULT", "value": 22.4, "units": "GPa"}],
+        },
+        series=[],
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="mp2",
+    )
+    p3 = HarvestedProject(
+        project_id=3,
+        project_title="Multi-Item Unrelated Project",
+        items=[
+            {"id": 3001, "project_id": 3, "title": "C-01 CrN", "description": "CrN on steel.", "material": "CrN"},
+            {"id": 3002, "project_id": 3, "title": "C-02 CrN", "description": "CrN on steel.", "material": "CrN"},
+        ],
+        values_by_item={
+            3001: [{"id": 31, "item_id": 3001, "value_type": "Hardness", "rec_type": "TEST_RESULT", "value": 18.0, "units": "GPa"}],
+            3002: [{"id": 32, "item_id": 3002, "value_type": "Hardness", "rec_type": "TEST_RESULT", "value": 19.0, "units": "GPa"}],
+        },
+        series=[],
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="mp3",
+    )
+
+    llm = ScriptedLLM(
+        [
+            {
+                "direct_answer": "M-101 period is 68.4 Å [eln:value/11] [eln:item/1001].",
+                "evidence_table_md": "",
+                "scope_limitations_md": "- Scoped to item 1001.",
+            }
+        ]
+    )
+    res = run_interactive_v2(
+        question="What is the period of M-101 (item 1001)?",
+        project_id=None,
+        llm=llm,
+        gateway=_FakeElnGateway([p1, p2, p3]),
+        zotero=None,
+        ontology=ontology,
+        guarded=True,
+        student_blind=False,
+    )
+    assert res.guard_report.ok is True
+    assert res.retry_count == 0
+    assert {rec.item_id for rec in res.evidence} == {1001}
+
+
+def test_interactive_v2_explicit_items_oxford_comma_hash_and_type_title_search_filtering():
+    from eln_agent_v2.workflows.interactive import _extract_explicit_item_ids, _select_relevant_projects
+
+    items_by_id = {
+        1001: {"id": 1001, "title": "A"},
+        1002: {"id": 1002, "title": "B"},
+        1003: {"id": 1003, "title": "C"},
+        1004: {"id": 1004, "title": "D"},
+    }
+    assert _extract_explicit_item_ids("Compare items 1001, 1002, and 1003.", items_by_id) == {1001, 1002, 1003}
+    assert _extract_explicit_item_ids("Compare items #1001 and #1002.", items_by_id) == {1001, 1002}
+    assert _extract_explicit_item_ids("Compare items #1001-#1003.", items_by_id) == {1001, 1002, 1003}
+
+    ontology = load_ontology()
+    proj = HarvestedProject(
+        project_id=1,
+        project_title="Mirrors",
+        items=[
+            {"id": 1001, "project_id": 1, "title": "Run 1", "description": "Mo/Si on glass in DC_B mode.", "material": "Mo/Si"},
+            {"id": 1009, "project_id": 1, "title": "Unrelated 9", "description": "TiN specimen.", "material": "TiN"},
+            {"id": 1010, "project_id": 1, "title": "Unrelated 10", "description": "CrN specimen.", "material": "CrN"},
+        ],
+        values_by_item={
+            1001: [{"id": 101, "item_id": 1001, "type_title": "Period", "rec_type": "TEST_RESULT", "value": 68.4, "units": "Å"}],
+            1009: [{"id": 109, "item_id": 1009, "type_title": "Hardness", "rec_type": "TEST_RESULT", "value": 20.0, "units": "GPa"}],
+            1010: [{"id": 110, "item_id": 1010, "type_title": "Hardness", "rec_type": "TEST_RESULT", "value": 21.0, "units": "GPa"}],
+        },
+        series=[],
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="type_title_filter",
+    )
+
+    class _MixedSearchGateway(_FakeElnGateway):
+        def search_semantic(self, query: str, project_id: int | None = None, limit: int = 20) -> list[dict[str, Any]]:
+            return [
+                {"item_id": 1001, "type": "item"},
+                {"id": 1009, "type": "series"},
+                {"id": 1010, "type": "file"},
+            ]
+
+    gw = _MixedSearchGateway([proj])
+    scoped = _select_relevant_projects("Compare Mo/Si mirror runs.", [proj], gw)
+    assert [it["id"] for it in scoped[0].items] == [1001]
+
+    llm = ScriptedLLM(
+        [
+            {
+                "direct_answer": "Period is 68.4 Å [eln:value/101] [eln:item/1001].",
+                "evidence_table_md": "",
+                "scope_limitations_md": "- Single record.",
+            }
+        ]
+    )
+    res = run_interactive_v2(
+        question="Compare Mo/Si mirror runs.",
+        project_id=1,
+        llm=llm,
+        gateway=gw,
+        zotero=None,
+        ontology=ontology,
+        guarded=True,
+        student_blind=False,
+    )
+    assert len(res.evidence) == 1
+    assert res.evidence[0].quantity_key == "multilayer_period"
+    assert res.evidence[0].value == pytest.approx(68.4)
+
 
 
 

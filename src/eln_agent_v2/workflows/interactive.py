@@ -45,10 +45,10 @@ _X_TREND_CANDIDATES = ("anneal_temperature", "indentation_load", "coating_thickn
 _EXPLICIT_ITEM_TAG_RE = re.compile(r"\[?\beln:item/(\d+)\b\]?", re.IGNORECASE)
 _EXPLICIT_SINGLE_ITEM_RE = re.compile(r"\bitem\s*#?\s*(\d+)\b", re.IGNORECASE)
 _EXPLICIT_ITEMS_CLAUSE_RE = re.compile(
-    r"\bitems\s+((?:\d+(?:\s*[-\u2013\u2014]\s*\d+)?(?:\s*(?:,|and|vs\.?)\s*)?)+)",
+    r"\bitems\s+(#?\d+(?:\s*[-\u2013\u2014]\s*#?\d+)?(?:\s*(?:,\s*(?:and|vs\.?)|,|and|vs\.?)\s*#?\d+(?:\s*[-\u2013\u2014]\s*#?\d+)?)*)",
     re.IGNORECASE,
 )
-_ITEM_RANGE_OR_NUM_RE = re.compile(r"(\d+)\s*[-\u2013\u2014]\s*(\d+)|(\d+)")
+_ITEM_RANGE_OR_NUM_RE = re.compile(r"#?(\d+)\s*[-\u2013\u2014]\s*#?(\d+)|#?(\d+)")
 _CODE_HASH_RE = re.compile(r"#[A-Za-z0-9][A-Za-z0-9_-]*")
 _CODE_HYPHEN_RE = re.compile(r"\b[A-Za-z]{1,6}(?:-[A-Za-z0-9]+)+\b")
 _CODE_DATE_ALPHA_RE = re.compile(r"\b\d{4,}[A-Za-z][A-Za-z0-9]*\b")
@@ -373,12 +373,10 @@ def _select_relevant_projects(
     wants_hypotheses = bool(_HYPOTHESIS_INTENT_RE.search(question))
     q_tokens = _tokenize_lexical(question)
 
-    selected_projects: list[HarvestedProject] = []
+    precomputed: list[
+        tuple[HarvestedProject, dict[int, dict[str, Any]], dict[int, list[int]], set[int]]
+    ] = []
     for proj in projects:
-        if len(proj.items) <= 1:
-            selected_projects.append(proj)
-            continue
-
         items_by_id: dict[int, dict[str, Any]] = {}
         children_by_parent: dict[int, list[int]] = {}
         for item in proj.items:
@@ -390,8 +388,20 @@ def _select_relevant_projects(
             parent_id = _coerce_int(parent_raw)
             if parent_id is not None and parent_id > 0:
                 children_by_parent.setdefault(parent_id, []).append(iid)
-
         explicit_ids = _extract_explicit_item_ids(question, items_by_id)
+        precomputed.append((proj, items_by_id, children_by_parent, explicit_ids))
+
+    drop_non_matching_projects = len(projects) > 1 and not is_broad and any(
+        bool(explicit_ids) for _, _, _, explicit_ids in precomputed
+    )
+
+    selected_projects: list[HarvestedProject] = []
+    for proj, items_by_id, children_by_parent, explicit_ids in precomputed:
+        if drop_non_matching_projects and not explicit_ids:
+            continue
+        if len(proj.items) <= 1:
+            selected_projects.append(proj)
+            continue
 
         if explicit_ids and not is_broad and len(explicit_ids) <= 4:
             selected_ids = _expand_parent_and_children(explicit_ids, items_by_id, children_by_parent)
@@ -412,7 +422,7 @@ def _select_relevant_projects(
                     if not isinstance(hit, Mapping):
                         continue
                     hit_type = str(hit.get("type") or hit.get("kind") or "").strip().lower()
-                    if hit_type in {"folder", "hypothesis"}:
+                    if hit_type in {"folder", "hypothesis", "series", "file"}:
                         continue
                     hiid = _coerce_int(hit.get("item_id") if "item_id" in hit else hit.get("id"))
                     if hiid is not None and hiid in items_by_id:
@@ -645,6 +655,43 @@ def _summarize_series_for_payload(
     return summaries
 
 
+def _collect_numbers_recursive(value: Any, out: list[float]) -> None:
+    if isinstance(value, bool) or value is None:
+        return
+    if isinstance(value, (int, float)):
+        num = float(value)
+        if math.isfinite(num):
+            out.append(num)
+        return
+    if isinstance(value, str):
+        num = _coerce_float(value)
+        if num is not None:
+            out.append(num)
+        return
+    if isinstance(value, (list, tuple)):
+        for elem in value:
+            _collect_numbers_recursive(elem, out)
+        return
+    if isinstance(value, Mapping):
+        for elem in value.values():
+            _collect_numbers_recursive(elem, out)
+
+
+def _extract_series_numbers(series_summaries: list[dict[str, Any]]) -> list[float]:
+    nums: list[float] = []
+    for summary in series_summaries:
+        for count_key in ("completed_count", "planned_count"):
+            _collect_numbers_recursive(summary.get(count_key), nums)
+        for row in summary.get("rows", ()):
+            if not isinstance(row, Mapping):
+                continue
+            _collect_numbers_recursive(row.get("slot_id"), nums)
+            _collect_numbers_recursive(row.get("values"), nums)
+            _collect_numbers_recursive(row.get("factor_values"), nums)
+            _collect_numbers_recursive(row.get("planned_value"), nums)
+    return nums
+
+
 def _coerce_float(val: Any) -> float | None:
     if isinstance(val, bool):
         return None
@@ -783,7 +830,14 @@ def _harvest_evidence_and_context(
                 if val_id is not None:
                     known_refs.add(f"[eln:value/{int(val_id)}]")
 
-                raw_q = str(v.get("value_type") or v.get("type_name") or v.get("key") or v.get("name") or "").strip()
+                raw_q = str(
+                    v.get("value_type")
+                    or v.get("type_title")
+                    or v.get("type_name")
+                    or v.get("key")
+                    or v.get("name")
+                    or ""
+                ).strip()
                 if not raw_q:
                     continue
                 q_canon = ontology.resolve_quantity(raw_q)
@@ -1256,6 +1310,7 @@ def run_interactive_v2(
         if iid is not None
     }
     series_summary = _summarize_series_for_payload(projects, selected_item_ids)
+    series_numbers = _extract_series_numbers(series_summary)
 
     system_prompt = _load_prompt_template()
     base_prompt = _build_synthesis_payload(
@@ -1291,6 +1346,7 @@ def run_interactive_v2(
         known_refs,
         student_blind=student_blind,
         ontology=ontology,
+        extra_allowed_numbers=series_numbers,
     )
     retry_count = 0
 
@@ -1336,6 +1392,7 @@ def run_interactive_v2(
             known_refs,
             student_blind=student_blind,
             ontology=ontology,
+            extra_allowed_numbers=series_numbers,
         )
 
     if not guard_report.ok or not direct_answer.strip():
@@ -1359,6 +1416,7 @@ def run_interactive_v2(
         known_refs,
         student_blind=student_blind,
         ontology=ontology,
+        extra_allowed_numbers=series_numbers,
     )
 
     return InteractiveV2Result(
