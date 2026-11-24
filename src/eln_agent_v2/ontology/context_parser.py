@@ -17,7 +17,7 @@ _INDENT_COUNT_PATTERNS = (
 )
 
 _STD_DEV_RE = re.compile(
-    rf"\b(?:(?i:std(?:\s*dev)?|stdev|sd))\s*[:=]?\s*{_NUM}(?:\s*(GPa|MPa|um|µm|μm|nm|Å|%)(?![A-Za-z]))?"
+    rf"\b(?:(?i:std(?:\s*dev)?|stdev|sd))(?:\s*[:=]\s*|\s+){_NUM}(?:\s*(GPa|MPa|um|µm|μm|nm|Å|%)(?![A-Za-z]))?"
 )
 
 _INDENT_LOAD_PATTERNS = (
@@ -46,12 +46,52 @@ _SPUTTER_MODE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bDC\s+(?i:sputter(?:ing)?|mode|magnetron)\b"), "DC"),
 )
 
+_UNDERLAYER_STOP_WORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "any",
+        "as",
+        "at",
+        "be",
+        "by",
+        "do",
+        "for",
+        "from",
+        "if",
+        "in",
+        "is",
+        "it",
+        "no",
+        "none",
+        "not",
+        "of",
+        "on",
+        "or",
+        "so",
+        "that",
+        "the",
+        "this",
+        "to",
+        "up",
+        "we",
+        "with",
+        "without",
+    }
+)
+
+_NEGATION_PREFIX_RE = re.compile(
+    r"\b(?:no|without(?:\s+(?:a|an|any))?|non-|lacking)\s*$",
+    re.IGNORECASE,
+)
+
 _UNDERLAYER_PATTERNS = (
     re.compile(
         r"\b(?:(\d+(?:\.\d+)?)\s*(Å|Å|A|nm|um|µm|μm)\s+)?([A-Z][a-z]?\d*(?:[A-Z][a-z]?\d*)*)\s+(?i:underlayer|adhesion\s+layer|buffer\s+layer|interlayer|seed\s+layer)\b"
     ),
     re.compile(
-        r"\b(?i:underlayer|adhesion\s+layer|buffer\s+layer|interlayer|seed\s+layer)\s*(?:(?i:of)\s*|[:=]\s*)((?:\d+(?:\.\d+)?\s*(?:Å|Å|A|nm|um|µm|μm)\s+)?[A-Z][a-z]?\d*(?:[A-Z][a-z]?\d*)*)\b"
+        r"\b(?i:underlayer|adhesion\s+layer|buffer\s+layer|interlayer|seed\s+layer)\s*(?:(?i:of)\s*|[:=]\s*)(?:(\d+(?:\.\d+)?)\s*(Å|Å|A|nm|um|µm|μm)\s+)?([A-Z][a-z]?\d*(?:[A-Z][a-z]?\d*)*)\b"
     ),
 )
 
@@ -284,16 +324,22 @@ def _extract_stage1(item_text: str, item_id: int) -> list[ExtractedAttribute]:
             add("sputter_mode", canonical, None, m.group(0))
             break
 
-    for idx, pattern in enumerate(_UNDERLAYER_PATTERNS):
-        m = pattern.search(item_text)
-        if m:
-            if idx == 0:
-                thick, unit_tok, material = m.group(1), m.group(2), m.group(3)
-                value = f"{thick} {unit_tok} {material}" if thick and unit_tok else material
-            else:
-                value = _collapse_ws(m.group(1))
+    for pattern in _UNDERLAYER_PATTERNS:
+        found_underlayer = False
+        for m in pattern.finditer(item_text):
+            thick, unit_tok, material = m.group(1), m.group(2), m.group(3)
+            mat_lower = material.casefold()
+            if mat_lower in _UNDERLAYER_STOP_WORDS and (not thick or mat_lower in {"no", "none", "without"}):
+                continue
+            prefix = item_text[max(0, m.start() - 25) : m.start()]
+            if _NEGATION_PREFIX_RE.search(prefix):
+                continue
+            value = f"{thick} {unit_tok} {material}" if thick and unit_tok else material
             add("underlayer", value, None, m.group(0))
             reserved_spans.append(m.span())
+            found_underlayer = True
+            break
+        if found_underlayer:
             break
 
     for pattern in _SUBSTRATE_PATTERNS:
@@ -388,8 +434,15 @@ def _validate_stage2_entry(
             return None, {**entry, "reason": "invalid_numeric_value"}
         if not math.isfinite(num):
             return None, {**entry, "reason": "invalid_numeric_value"}
+        if unit is not None:
+            try:
+                ontology.normalize_value(canonical_field, num, unit)
+            except ValueError:
+                return None, {**entry, "reason": "incompatible_unit"}
         parsed_val = int(num) if canonical_field == "indent_count" and num.is_integer() else num
     else:
+        if unit is not None:
+            return None, {**entry, "reason": "incompatible_unit"}
         if not isinstance(raw_val, str) or not raw_val.strip():
             return None, {**entry, "reason": "invalid_categorical_value"}
         parsed_val = raw_val.strip()

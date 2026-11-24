@@ -243,3 +243,101 @@ def test_stage2_llm_rejects_empty_span_unknown_field_invalid_value_and_propagate
 
     with pytest.raises(RuntimeError, match="upstream LLM timeout"):
         parse_item_context(raw, llm=ScriptedLLM(failing_llm), ontology=ont)
+
+
+def test_underlayer_regex_ignores_stop_words_and_negations():
+    ont = load_ontology()
+    negative_cases = [
+        "No underlayer used on steel substrate.",
+        "Without W underlayer, film delaminated.",
+        "Deposited without a 100 Å W underlayer.",
+        "Run with no 100 Å W underlayer.",
+        "Underlayer: None; annealed at 500 C.",
+        "In underlayer comparison, on underlayer roughness was measured.",
+        "By underlayer design, to underlayer thickness.",
+    ]
+    for idx, desc in enumerate(negative_cases, start=1):
+        attrs, rejected = parse_item_context({"id": idx, "description": desc}, llm=None, ontology=ont)
+        assert [a for a in attrs if a.field == "underlayer"] == [], f"Unexpected underlayer in {desc!r}"
+        assert rejected == []
+
+    positive_raw = {"id": 99, "description": "An underlayer of 20 nm Ti was deposited before coating."}
+    attrs, rejected = parse_item_context(positive_raw, llm=None, ontology=ont)
+    underlayers = [a for a in attrs if a.field == "underlayer"]
+    assert len(underlayers) == 1
+    assert underlayers[0].value == "20 nm Ti"
+    assert rejected == []
+
+
+def test_std_dev_regex_ignores_specimen_ids_and_requires_separator():
+    ont = load_ontology()
+    raw_ids = {"id": 201, "title": "STD1 reference", "description": "Measured specimen STD1 and SD25 calibration."}
+    attrs, rejected = parse_item_context(raw_ids, llm=None, ontology=ont)
+    assert [a for a in attrs if a.field == "std_dev"] == []
+    assert rejected == []
+
+    for text, expected_val, expected_unit in (
+        ("STD:0.135", 0.135, None),
+        ("STD = 0.25 GPa", 0.25, "GPa"),
+        ("SD 0.04", 0.04, None),
+    ):
+        attrs, _ = parse_item_context({"id": 202, "description": text}, llm=None, ontology=ont)
+        std_attrs = [a for a in attrs if a.field == "std_dev"]
+        assert len(std_attrs) == 1
+        assert std_attrs[0].value == pytest.approx(expected_val)
+        assert std_attrs[0].unit == expected_unit
+
+
+def test_unit_validation_spaced_temp_units_and_std_dev_normalize_contract():
+    ont = load_ontology()
+
+    assert ont.normalize_value("anneal_temperature", 600.0, "deg C") == (pytest.approx(600.0), "C")
+    assert ont.normalize_value("anneal_temperature", 600.0, "° C") == (pytest.approx(600.0), "C")
+    assert ont.normalize_value("wear_rate", 1e-5, "mm3 / (N * m)") == (pytest.approx(1e-5), "mm3/(N*m)")
+
+    assert ont.normalize_value("std_dev", 0.135, None) == (pytest.approx(0.135), "")
+    assert ont.normalize_value("std_dev", 0.2, "um") == (pytest.approx(0.2), "um")
+    assert ont.normalize_value("std_dev", 0.2, "µm") == (pytest.approx(0.2), "um")
+    assert ont.normalize_value("std_dev", 0.5, "GPa") == (pytest.approx(0.5), "GPa")
+    assert ont.normalize_value("std_dev", 1.2, "%") == (pytest.approx(1.2), "%")
+    with pytest.raises(ValueError):
+        ont.normalize_value("std_dev", 0.5, "invalid_unit")
+
+    stage1_raw = {
+        "id": 301,
+        "description": "Annealed at 550℃, STD 0.2 um, 26 indents, load 50 mN, coating thickness 2.4 µm, period 45 nm.",
+    }
+    s1_attrs, s1_rejected = parse_item_context(stage1_raw, llm=None, ontology=ont)
+    assert s1_rejected == []
+    for attr in s1_attrs:
+        spec = ont.get_quantity(attr.field)
+        if spec.value_type == "numeric":
+            norm_val, norm_unit = ont.normalize_value(attr.field, float(attr.value), attr.unit)
+            assert isinstance(norm_val, float)
+            assert isinstance(norm_unit, str)
+
+    stage2_raw = {
+        "id": 302,
+        "description": "Hardness 18 GPa, STD 0.2 um, period 42.5 nm on glass substrate.",
+    }
+    llm = ScriptedLLM(
+        lambda prompt, schema: {
+            "attributes": [
+                {"field": "hardness", "value": 18.0, "unit": "um", "verbatim_span": "Hardness 18 GPa"},
+                {"field": "multilayer_period", "value": 42.5, "unit": "GPa", "verbatim_span": "period 42.5 nm"},
+                {"field": "substrate", "value": "glass", "unit": "GPa", "verbatim_span": "on glass substrate"},
+                {"field": "std_dev", "value": 0.2, "unit": "um", "verbatim_span": "STD 0.2 um"},
+                {"field": "hardness", "value": 18.0, "unit": "GPa", "verbatim_span": "Hardness 18 GPa"},
+            ]
+        }
+    )
+    attrs, rejected = parse_item_context(stage2_raw, llm=llm, ontology=ont)
+    llm_attrs = [a for a in attrs if a.stage == "llm"]
+    assert [(a.field, a.value, a.unit) for a in llm_attrs] == [
+        ("std_dev", 0.2, "um"),
+        ("hardness", 18.0, "GPa"),
+    ]
+    assert len(rejected) == 3
+    assert all(r["reason"] == "incompatible_unit" for r in rejected)
+    assert {r["field"] for r in rejected} == {"hardness", "multilayer_period", "substrate"}
+

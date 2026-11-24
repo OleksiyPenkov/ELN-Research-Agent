@@ -12,6 +12,7 @@ DEFAULT_ONTOLOGY_PATH = Path(__file__).resolve().parent / "ontology.json"
 _VALID_VALUE_TYPES = frozenset({"numeric", "categorical"})
 _VALID_ROLES = frozenset({"measurement", "condition", "metadata"})
 _NAME_SPLIT_RE = re.compile(r"[\s\-_]+")
+_UNIT_WS_RE = re.compile(r"\s+")
 
 
 class OntologyValidationError(ValueError):
@@ -23,7 +24,7 @@ def _normalize_name(text: str) -> str:
 
 
 def _normalize_unit_token(unit: str) -> str:
-    cleaned = unit.strip()
+    cleaned = _UNIT_WS_RE.sub("", unit.strip())
     cleaned = cleaned.replace("\u03bc", "\u00b5")
     cleaned = cleaned.replace("\u212b", "\u00c5")
     cleaned = cleaned.replace("\u2103", "\u00b0C")
@@ -43,6 +44,7 @@ def _require_finite_number(value: Any, label: str) -> float:
 class UnitConversion:
     scale: float
     offset: float = 0.0
+    target_unit: str | None = None
 
 
 @dataclass(frozen=True)
@@ -65,6 +67,7 @@ class QuantitySpec:
     abs_tolerance: float
     rel_tolerance: float
     notes: str = ""
+    preserve_unit: bool = False
 
 
 @dataclass(frozen=True)
@@ -135,7 +138,12 @@ class Ontology:
             raise ValueError(
                 f"Unsupported unit {unit!r} for quantity {spec.name!r} (canonical unit: {spec.canonical_unit!r})"
             )
-        return (numeric * conv.scale + conv.offset, spec.canonical_unit)
+        out_unit = (
+            conv.target_unit
+            if conv.target_unit is not None
+            else (token if spec.preserve_unit else spec.canonical_unit)
+        )
+        return (numeric * conv.scale + conv.offset, out_unit)
 
     def condition_fields(self, profile: str | None = None) -> tuple[str, ...]:
         if profile is not None:
@@ -237,6 +245,10 @@ def load_ontology(path: Path | None = None) -> Ontology:
         if not isinstance(raw_synonyms, list) or not all(isinstance(s, str) and s.strip() for s in raw_synonyms):
             raise OntologyValidationError(f"Quantity {q_name!r} 'synonyms' must be a list of non-empty strings")
 
+        preserve_unit = q_body.get("preserve_unit", False)
+        if not isinstance(preserve_unit, bool):
+            raise OntologyValidationError(f"Quantity {q_name!r} 'preserve_unit' must be a boolean")
+
         raw_conversions = q_body.get("unit_conversions", {})
         if not isinstance(raw_conversions, dict):
             raise OntologyValidationError(f"Quantity {q_name!r} 'unit_conversions' must be an object")
@@ -245,12 +257,20 @@ def load_ontology(path: Path | None = None) -> Ontology:
             if not isinstance(unit_key, str):
                 raise OntologyValidationError(f"Quantity {q_name!r} has non-string unit key: {unit_key!r}")
             norm_unit = _normalize_unit_token(unit_key) if unit_key else ""
+            target_unit: str | None = None
             if isinstance(spec_val, dict):
                 scale = _require_finite_number(spec_val.get("scale"), f"{q_name}.unit_conversions[{unit_key!r}].scale")
                 offset = _require_finite_number(
                     spec_val.get("offset", 0.0),
                     f"{q_name}.unit_conversions[{unit_key!r}].offset",
                 )
+                if "target_unit" in spec_val and spec_val["target_unit"] is not None:
+                    raw_target = spec_val["target_unit"]
+                    if not isinstance(raw_target, str):
+                        raise OntologyValidationError(
+                            f"{q_name}.unit_conversions[{unit_key!r}].target_unit must be a string"
+                        )
+                    target_unit = _normalize_unit_token(raw_target) if raw_target else ""
             else:
                 scale = _require_finite_number(spec_val, f"{q_name}.unit_conversions[{unit_key!r}]")
                 offset = 0.0
@@ -258,7 +278,7 @@ def load_ontology(path: Path | None = None) -> Ontology:
                 raise OntologyValidationError(
                     f"Quantity {q_name!r} unit {unit_key!r} conversion scale must be positive, got {scale!r}"
                 )
-            conversions[norm_unit] = UnitConversion(scale=scale, offset=offset)
+            conversions[norm_unit] = UnitConversion(scale=scale, offset=offset, target_unit=target_unit)
 
         if value_type == "numeric" and canonical_unit:
             canonical_conv = conversions.get(canonical_unit)
@@ -302,6 +322,7 @@ def load_ontology(path: Path | None = None) -> Ontology:
             abs_tolerance=abs_tol,
             rel_tolerance=rel_tol,
             notes=notes,
+            preserve_unit=preserve_unit,
         )
 
     return Ontology(

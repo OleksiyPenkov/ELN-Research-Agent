@@ -423,6 +423,7 @@
       "value_type": "numeric",
       "role": "metadata",
       "unit_domain": "dispersion",
+      "preserve_unit": true,
       "synonyms": [
         "std",
         "stdev",
@@ -430,12 +431,37 @@
         "sd"
       ],
       "unit_conversions": {
-        "": {"scale": 1.0, "offset": 0.0},
-        "1": {"scale": 1.0, "offset": 0.0},
-        "unitless": {"scale": 1.0, "offset": 0.0}
+        "": {"scale": 1.0, "offset": 0.0, "target_unit": ""},
+        "1": {"scale": 1.0, "offset": 0.0, "target_unit": ""},
+        "unitless": {"scale": 1.0, "offset": 0.0, "target_unit": ""},
+        "GPa": {"scale": 1.0, "offset": 0.0, "target_unit": "GPa"},
+        "MPa": {"scale": 1.0, "offset": 0.0, "target_unit": "MPa"},
+        "kPa": {"scale": 1.0, "offset": 0.0, "target_unit": "kPa"},
+        "Pa": {"scale": 1.0, "offset": 0.0, "target_unit": "Pa"},
+        "N": {"scale": 1.0, "offset": 0.0, "target_unit": "N"},
+        "mN": {"scale": 1.0, "offset": 0.0, "target_unit": "mN"},
+        "uN": {"scale": 1.0, "offset": 0.0, "target_unit": "uN"},
+        "µN": {"scale": 1.0, "offset": 0.0, "target_unit": "uN"},
+        "um": {"scale": 1.0, "offset": 0.0, "target_unit": "um"},
+        "µm": {"scale": 1.0, "offset": 0.0, "target_unit": "um"},
+        "nm": {"scale": 1.0, "offset": 0.0, "target_unit": "nm"},
+        "Å": {"scale": 1.0, "offset": 0.0, "target_unit": "Å"},
+        "A": {"scale": 1.0, "offset": 0.0, "target_unit": "Å"},
+        "mm": {"scale": 1.0, "offset": 0.0, "target_unit": "mm"},
+        "%": {"scale": 1.0, "offset": 0.0, "target_unit": "%"},
+        "percent": {"scale": 1.0, "offset": 0.0, "target_unit": "%"},
+        "pct": {"scale": 1.0, "offset": 0.0, "target_unit": "%"},
+        "C": {"scale": 1.0, "offset": 0.0, "target_unit": "C"},
+        "°C": {"scale": 1.0, "offset": 0.0, "target_unit": "C"},
+        "degC": {"scale": 1.0, "offset": 0.0, "target_unit": "C"},
+        "K": {"scale": 1.0, "offset": 0.0, "target_unit": "K"},
+        "mm3/(N*m)": {"scale": 1.0, "offset": 0.0, "target_unit": "mm3/(N*m)"},
+        "mm^3/(N*m)": {"scale": 1.0, "offset": 0.0, "target_unit": "mm3/(N*m)"},
+        "mm3/Nm": {"scale": 1.0, "offset": 0.0, "target_unit": "mm3/(N*m)"},
+        "mm^3/Nm": {"scale": 1.0, "offset": 0.0, "target_unit": "mm3/(N*m)"}
       },
       "tolerance": {"abs": 0.0, "rel": 0.0},
-      "notes": "Reported standard deviation accompanying an aggregated measurement."
+      "notes": "Reported standard deviation accompanying an aggregated measurement; preserves measurement unit."
     }
   }
 }
