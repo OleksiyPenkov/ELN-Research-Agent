@@ -769,3 +769,466 @@ def test_zotero_gateway_works_for_production_and_fixture_servers(tmp_path: Path,
         notes = zg.notes("ABC12345")
         assert len(notes) == 1
         assert "benchmark" in notes[0]["note"]
+
+
+def _write_adversarial_eln_server(tmp_path: Path, *, large_item_count: int = 0) -> tuple[list[str], Path]:
+    log_file = tmp_path / f"adv_calls_{large_item_count}.jsonl"
+    script = tmp_path / f"adv_eln_server_{large_item_count}.py"
+    code = f"""
+import json
+import sys
+
+LOG_PATH = {str(log_file)!r}
+LARGE_COUNT = {int(large_item_count)!r}
+
+PROJECTS = [
+    {{"id": 15, "title": "Allowed Project"}},
+    {{"id": 99, "title": "Disallowed Project"}},
+]
+
+FOLDERS = [
+    {{"id": 10, "project_id": 15, "parent_folder_id": None, "title": "Visible"}},
+    {{"id": 72, "project_id": 15, "parent_folder_id": None, "title": "Excluded"}},
+    {{"id": 990, "project_id": 99, "parent_folder_id": None, "title": "Secret"}},
+]
+
+ITEMS = {{
+    687: {{
+        "id": 687, "project_id": 15, "folder_id": 72, "title": "Excluded specimen",
+        "description": "Hidden", "created_at": "2026-05-01T00:00:00Z", "tags": [],
+    }},
+    690: {{
+        "id": 690, "project_id": 15, "folder_id": 10, "title": "MoSi_600C",
+        "description": "Underscore temp", "created_at": "2026-05-02T00:00:00Z", "tags": [],
+    }},
+    691: {{
+        "id": 691, "project_id": 15, "folder_id": 10, "title": "Visible specimen",
+        "description": "500 C nominal", "created_at": "2026-05-03T00:00:00Z",
+        "tags": ["material:Mo/Si"], "template_id": 900, "attempt": 700, "temporary_score": 800,
+        "links": [
+            {{"id": 1, "source_item_id": "691", "target_item_id": "687"}},
+            {{"id": 2, "source_item_id": 691, "target_item_id": 692}},
+            {{"id": 3, "linked_item_id": 690}},
+        ],
+    }},
+    692: {{
+        "id": 692, "project_id": 15, "folder_id": 10, "title": "Visible peer",
+        "description": "Safe 450 C", "created_at": "2026-05-04T00:00:00Z", "tags": [],
+    }},
+    694: {{
+        "id": 694, "project_id": 15, "folder_id": 10, "title": "Truncated value high-T",
+        "description": "No temp in text", "created_at": "2026-05-05T00:00:00Z", "tags": [],
+    }},
+    696: {{
+        "id": 696, "project_id": 15, "folder_id": 10, "title": "Entry temp specimen",
+        "description": "Clean description", "created_at": "2026-05-05T00:00:00Z", "tags": [],
+        "entries": [{{"id": 1, "text": "Annealed at anneal_600°C for 1h"}}],
+    }},
+    697: {{
+        "id": 697, "project_id": 15, "folder_id": 10, "title": "Tag temp specimen",
+        "description": "Clean description", "created_at": "2026-05-05T00:00:00Z",
+        "tags": ["CrSc_700C_1h"],
+    }},
+    990: {{
+        "id": 990, "project_id": 99, "folder_id": 990, "title": "Other project specimen",
+        "description": "200 C", "created_at": "2026-05-01T00:00:00Z", "tags": [],
+    }},
+}}
+
+if LARGE_COUNT > 0:
+    for idx in range(1000, 1000 + LARGE_COUNT):
+        ITEMS[idx] = {{
+            "id": idx,
+            "project_id": 15,
+            "folder_id": 10,
+            "title": f"Bulk item {{idx}}",
+            "description": "Annealed at 620 C" if idx == 1000 + LARGE_COUNT - 1 else "Room temperature",
+            "created_at": "2026-05-01T00:00:00Z",
+            "tags": [],
+        }}
+
+FILES = {{
+    687: [{{"id": 501, "item_id": 687, "title": "secret.csv"}}],
+    691: [{{"id": 503, "item_id": 691, "title": "visible.csv"}}],
+    990: [{{"id": 599, "item_id": 990, "title": "other_proj.csv"}}],
+}}
+
+SERIES = [
+    {{"id": 10, "project_id": 15, "target_folder_id": 10, "title": "Mixed cells series"}},
+    {{"id": 11, "project_id": 15, "title": "Plan-folder hidden series", "plan": {{"target_folder_id": 72}}}},
+    {{"id": 12, "project_id": 15, "target_folder_id": 10, "title": "Plan-temp hidden series", "plan": {{"fixed": {{"temperature_c": 650.0}}}}}},
+    {{"id": 13, "project_id": 99, "target_folder_id": 990, "title": "Disallowed series"}},
+]
+
+SERIES_TABLES = {{
+    10: {{
+        "series_id": 10,
+        "project_id": 15,
+        "excluded_item_ids": [687, 691],
+        "rows": [
+            {{
+                "row_id": 1,
+                "cells": {{
+                    "visible_col": {{"item_id": 691, "value": 69.5}},
+                    "hidden_col": {{"item_id": 687, "value": 68.1}},
+                    "hot_col": {{"item_id": 692, "temperature_c": 600.0}},
+                    "hits_col": [{{"item_id": 687, "v": 1}}, {{"item_id": 692, "v": 2}}],
+                }},
+            }},
+            {{
+                "row_id": 2,
+                "cells": {{
+                    "only_hidden": {{"item_id": 687, "value": 68.1}},
+                }},
+            }},
+        ],
+        "total": 2,
+    }},
+    11: {{"series_id": 11, "rows": [{{"item_id": 691}}], "total": 1}},
+    12: {{"series_id": 12, "rows": [{{"item_id": 691}}], "total": 1}},
+    13: {{"series_id": 13, "rows": [{{"item_id": 990}}], "total": 1}},
+}}
+
+HYP_101 = {{
+    "id": 101,
+    "project_id": 15,
+    "title": "Root hypothesis",
+    "headline": {{"support": 2, "contradict": 0}},
+    "run_count": 2,
+    "runs": [{{"item_id": 691, "role": "support"}}, {{"item_id": 687, "role": "support"}}],
+    "item_ids": [691, 687],
+    "children": [
+        {{
+            "id": 102,
+            "project_id": 15,
+            "title": "Hidden child hypothesis",
+            "runs": [{{"item_id": 687, "role": "support"}}],
+            "item_ids": [687],
+        }}
+    ],
+}}
+
+HYP_102 = {{
+    "id": 102,
+    "project_id": 15,
+    "title": "Hidden only hypothesis",
+    "runs": [{{"item_id": 687, "role": "support"}}],
+    "item_ids": [687],
+}}
+
+TOOLS = [
+    "list_projects", "list_folders", "list_items", "get_item", "get_item_links",
+    "query_values", "get_values", "search", "search_semantic",
+    "list_series", "get_series_table",
+    "list_hypotheses", "get_hypothesis", "find_hypotheses_for_item", "get_hypothesis_tree",
+    "list_files", "extract_file_data", "extract_file_key_values",
+]
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    method = msg.get("method")
+    if method == "notifications/initialized":
+        continue
+    rid = msg.get("id")
+    if method == "initialize":
+        res = {{"protocolVersion": "2024-11-05", "serverInfo": {{"name": "adv-eln", "version": "0.1"}}, "capabilities": {{}}}}
+    elif method == "tools/list":
+        res = {{"tools": [{{"name": t, "description": t, "inputSchema": {{"type": "object"}}}} for t in TOOLS]}}
+    elif method == "tools/call":
+        params = msg.get("params", {{}})
+        name = params.get("name")
+        args = params.get("arguments") or {{}}
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(json.dumps({{"name": name, "arguments": args}}) + "\\n")
+        if name == "list_projects":
+            payload = {{"projects": PROJECTS}}
+        elif name == "list_folders":
+            pid = args.get("project_id")
+            payload = {{"folders": [f for f in FOLDERS if pid is None or f["project_id"] == pid]}}
+        elif name == "list_items":
+            pid = args.get("project_id")
+            include_tags = bool(args.get("include_tags"))
+            rows = []
+            for it in ITEMS.values():
+                if pid is not None and it["project_id"] != pid:
+                    continue
+                row = {{k: v for k, v in it.items() if k not in ("description", "entries", "links")}}
+                if not include_tags:
+                    row.pop("tags", None)
+                rows.append(row)
+            payload = {{"items": rows, "total": len(rows)}}
+        elif name == "get_item":
+            iid = int(args["item_id"])
+            if iid not in ITEMS:
+                res = {{"isError": True, "content": [{{"type": "text", "text": f"Item {{iid}} not found"}}]}}
+                sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": res}}) + "\\n")
+                sys.stdout.flush()
+                continue
+            payload = ITEMS[iid]
+        elif name == "get_item_links":
+            iid = int(args["item_id"])
+            payload = {{"links": ITEMS.get(iid, {{}}).get("links", [])}}
+        elif name == "query_values":
+            payload = {{
+                "values": [
+                    {{"id": 1, "item_id": 691, "project_id": 15, "value_type": "Anneal Temperature", "value": 500.0, "units": "C"}},
+                    {{"id": 2, "item_id": 9999, "project_id": 15, "value_type": "Anneal Temperature", "value": 640.0, "units": "C"}},
+                ],
+                "truncated": True,
+            }}
+        elif name == "get_values":
+            iid = int(args["item_id"])
+            if iid == 694:
+                payload = {{"values": [{{"id": 9, "item_id": 694, "project_id": 15, "value_type": "Anneal Temperature", "value": 610.0, "units": "C"}}]}}
+            elif iid == 691:
+                payload = {{"values": [{{"id": 1, "item_id": 691, "project_id": 15, "value_type": "Anneal Temperature", "value": 500.0, "units": "C"}}]}}
+            else:
+                payload = {{"values": []}}
+        elif name == "search":
+            if args.get("query") == "plain_text_mode":
+                res = {{"content": [{{"type": "text", "text": "Item 687: Excluded secret specimen"}}]}}
+                sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": res}}) + "\\n")
+                sys.stdout.flush()
+                continue
+            payload = {{
+                "results": [
+                    {{"id": 72, "type": "folder", "project_id": 15, "title": "Excluded"}},
+                    {{"id": 10, "type": "folder", "project_id": 15, "title": "Visible"}},
+                    {{"id": 687, "type": "item", "project_id": 15, "title": "Excluded specimen"}},
+                    {{"id": 691, "type": "item", "project_id": 15, "title": "Visible specimen"}},
+                ]
+            }}
+        elif name == "search_semantic":
+            payload = {{
+                "groups": [
+                    {{
+                        "item_id": 687,
+                        "project_id": 15,
+                        "passages": [{{"file_id": 501, "snippet": "Hidden item passage"}}],
+                    }},
+                    {{
+                        "item_id": 691,
+                        "project_id": 15,
+                        "passages": [
+                            {{"file_id": 503, "snippet": "Visible 500 C peak"}},
+                            {{"file_id": 501, "snippet": "Hidden file passage"}},
+                            {{"snippet": "High temp 600 C leakage"}},
+                        ],
+                    }},
+                ],
+                "total": 2,
+                "total_passages": 4,
+            }}
+        elif name == "list_series":
+            pid = args.get("project_id")
+            payload = {{"series": [s for s in SERIES if pid is None or s["project_id"] == pid]}}
+        elif name == "get_series_table":
+            sid = int(args["series_id"])
+            payload = SERIES_TABLES[sid]
+        elif name == "find_hypotheses_for_item":
+            payload = {{
+                "results": [
+                    {{"item_id": 691, "hypotheses": [HYP_101, HYP_102]}},
+                    {{"item_id": 687, "hypotheses": [HYP_102]}},
+                ]
+            }}
+        elif name == "get_hypothesis_tree":
+            root_id = args.get("root_id")
+            if root_id == 101:
+                payload = HYP_101
+            elif root_id == 102:
+                payload = HYP_102
+            else:
+                payload = {{"hypotheses": [HYP_101, HYP_102]}}
+        elif name == "list_files":
+            iid = int(args["item_id"])
+            payload = {{"files": FILES.get(iid, [])}}
+        elif name == "extract_file_data":
+            fid = int(args["file_id"])
+            if fid == 503:
+                res = {{"content": [{{"type": "text", "text": "angle,intensity\\n0.5,0.67"}}]}}
+            else:
+                res = {{"content": [{{"type": "text", "text": "secret_col,val\\n1,999"}}]}}
+            sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": res}}) + "\\n")
+            sys.stdout.flush()
+            continue
+        else:
+            payload = {{"ok": True}}
+        res = {{"content": [{{"type": "text", "text": json.dumps(payload)}}]}}
+    else:
+        sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": rid, "error": {{"code": -32601, "message": "unknown"}}}}) + "\\n")
+        sys.stdout.flush()
+        continue
+    sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": res}}) + "\\n")
+    sys.stdout.flush()
+"""
+    script.write_text(code.strip() + "\n", encoding="utf-8")
+    return [sys.executable, "-u", str(script)], log_file
+
+
+def test_holdout_temperature_regex_keys_entries_and_datetime():
+    from datetime import datetime
+    from eln_agent_v2.gateway.holdout import extract_max_temperature_c, parse_date_value
+
+    assert extract_max_temperature_c({"title": "MoSi_600C"}) == 600.0
+    assert extract_max_temperature_c({"title": "anneal_600°C"}) == 600.0
+    assert extract_max_temperature_c({"title": "CrSc_700C_1h"}) == 700.0
+    assert extract_max_temperature_c({"tags": ["CrSc_700C_1h"]}) == 700.0
+    assert extract_max_temperature_c({"entries": [{"text": "Heated to 620 °C"}]}) == 620.0
+    assert (
+        extract_max_temperature_c(
+            {"item_id": 999, "value_type": "Anneal Temperature", "value": 610.0, "units": "C"}
+        )
+        == 610.0
+    )
+
+    assert (
+        extract_max_temperature_c(
+            {"id": 700, "template_id": 900, "attempt": 600, "temporary_score": 800}
+        )
+        is None
+    )
+
+    dt = datetime(2026, 5, 1, 14, 30, 0)
+    parsed = parse_date_value(dt)
+    assert parsed == date(2026, 5, 1)
+    assert not isinstance(parsed, datetime)
+    assert parsed <= date(2026, 6, 15)
+
+
+def test_proxy_review_regressions_groups_series_links_hypotheses_and_truncation(tmp_path: Path):
+    upstream_argv, upstream_log = _write_adversarial_eln_server(tmp_path)
+    spec = HoldoutSpec(
+        allowed_projects=frozenset({15}),
+        cutoff_date=date(2026, 6, 15),
+        excluded_folder_ids=frozenset({72}),
+        excluded_item_ids=frozenset({687}),
+        max_temperature_c=550.0,
+    )
+    holdout_path = tmp_path / "holdout_adv.json"
+    holdout_path.write_text(spec.to_json(), encoding="utf-8")
+    proxy_argv = [
+        sys.executable,
+        "-u",
+        "-m",
+        "eln_agent_v2.gateway.masked_mcp_proxy",
+        "--holdout-json",
+        str(holdout_path),
+        "--",
+        *upstream_argv,
+    ]
+
+    with StdioMCP("masked-adv", proxy_argv, CallLog(), env=_proxy_env()) as mcp:
+        sem = mcp.call("search_semantic", query="anneal", project_id=15)
+        assert [g["item_id"] for g in sem["groups"]] == [691]
+        assert [p["file_id"] for p in sem["groups"][0]["passages"]] == [503]
+        assert sem["total"] == 1
+        assert sem["total_passages"] == 1
+
+        gw = ElnGateway(mcp, holdout=spec)
+        gw_groups = gw.search_semantic("anneal", project_id=15)
+        assert [g["item_id"] for g in gw_groups] == [691]
+
+        items = mcp.call("list_items", project_id=15)["items"]
+        visible_ids = {it["id"] for it in items}
+        assert visible_ids == {691, 692}
+        for hidden_iid in (687, 690, 694, 696, 697):
+            assert hidden_iid not in visible_ids
+            with pytest.raises(MCPError):
+                mcp.call("get_item", item_id=hidden_iid)
+
+        qv = mcp.call("query_values", project_id=15)["values"]
+        assert [v["item_id"] for v in qv] == [691]
+
+        mixed = mcp.call("search", query="all", project_id=15)["results"]
+        assert {(r["type"], r["id"]) for r in mixed} == {("folder", 10), ("item", 691)}
+
+        with pytest.raises(MCPError):
+            mcp.call("search", query="plain_text_mode", project_id=15)
+
+        item_691 = mcp.call("get_item", item_id=691)
+        assert [lk["id"] for lk in item_691["links"]] == [2]
+        links_691 = mcp.call("get_item_links", item_id=691)["links"]
+        assert [lk["id"] for lk in links_691] == [2]
+
+        s_list = mcp.call("list_series", project_id=15)["series"]
+        assert [s["id"] for s in s_list] == [10]
+
+        st10 = mcp.call("get_series_table", series_id=10)
+        assert st10["excluded_item_ids"] == [691]
+        assert len(st10["rows"]) == 1
+        cells = st10["rows"][0]["cells"]
+        assert set(cells.keys()) == {"visible_col", "hits_col"}
+        assert [h["item_id"] for h in cells["hits_col"]] == [692]
+        with pytest.raises(MCPError):
+            mcp.call("get_series_table", series_id=11)
+        with pytest.raises(MCPError):
+            mcp.call("get_series_table", series_id=12)
+        with pytest.raises(MCPError):
+            mcp.call("get_series_table", series_id=13)
+
+        assert mcp.call("find_hypotheses_for_item", item_id=687)["hypotheses"] == []
+        fh = mcp.call("find_hypotheses_for_item", item_ids=[687, 691])
+        assert [e["item_id"] for e in fh["results"]] == [691]
+        assert [h["id"] for h in fh["results"][0]["hypotheses"]] == [101]
+        assert "headline" not in fh["results"][0]["hypotheses"][0]
+
+        tree_root = mcp.call("get_hypothesis_tree", root_id=101)
+        assert tree_root["id"] == 101
+        assert tree_root["children"] == []
+        assert [r["item_id"] for r in tree_root["runs"]] == [691]
+        assert "headline" not in tree_root
+        assert "run_count" not in tree_root
+        with pytest.raises(MCPError):
+            mcp.call("get_hypothesis_tree", root_id=102)
+
+        csv_ok = mcp.call("extract_file_data", file_id=503)
+        assert "0.67" in str(csv_ok)
+        with pytest.raises(MCPError):
+            mcp.call("extract_file_data", file_id=501)
+        with pytest.raises(MCPError):
+            mcp.call("extract_file_data", file_id=599)
+
+    upstream_calls = [json.loads(line) for line in upstream_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert not any(c["name"] in {"list_items", "list_folders"} and c["arguments"].get("project_id") == 99 for c in upstream_calls)
+    assert any(c["name"] == "list_items" and c["arguments"].get("include_tags") is True for c in upstream_calls)
+
+
+def test_proxy_large_project_over_200_items_and_fail_closed_files_without_allowed_projects(tmp_path: Path):
+    upstream_argv, _ = _write_adversarial_eln_server(tmp_path, large_item_count=205)
+    spec = HoldoutSpec(
+        allowed_projects=None,
+        excluded_folder_ids=frozenset({72}),
+        excluded_item_ids=frozenset({687}),
+        max_temperature_c=550.0,
+    )
+    holdout_path = tmp_path / "holdout_large.json"
+    holdout_path.write_text(spec.to_json(), encoding="utf-8")
+    proxy_argv = [
+        sys.executable,
+        "-u",
+        "-m",
+        "eln_agent_v2.gateway.masked_mcp_proxy",
+        "--holdout-json",
+        str(holdout_path),
+        "--",
+        *upstream_argv,
+    ]
+
+    with StdioMCP("masked-large", proxy_argv, CallLog(), env=_proxy_env()) as mcp:
+        items = mcp.call("list_items", project_id=15)["items"]
+        visible_ids = {it["id"] for it in items}
+        assert 1204 not in visible_ids
+        assert 1000 in visible_ids
+        with pytest.raises(MCPError):
+            mcp.call("get_item", item_id=1204)
+
+        with pytest.raises(MCPError):
+            mcp.call("extract_file_data", file_id=501)
+        with pytest.raises(MCPError):
+            mcp.call("extract_file_data", file_id=99999)
+        csv_ok = mcp.call("extract_file_data", file_id=503)
+        assert "0.67" in str(csv_ok)

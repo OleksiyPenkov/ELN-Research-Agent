@@ -10,11 +10,13 @@ from typing import Any, BinaryIO
 from eln_agent_v2.gateway.holdout import (
     HoldoutSpec,
     extract_max_temperature_c,
+    extract_temperatures_c_from_text,
     parse_record_date,
 )
 from eln_agent_v2.mcp_client import WRITE_TOOLS, CallLog, MCPError, StdioMCP
 
 _LIST_ENVELOPE_KEYS = (
+    "groups",
     "items",
     "values",
     "results",
@@ -36,7 +38,64 @@ _LIST_ENVELOPE_KEYS = (
     "data",
 )
 
-_COUNT_KEYS = ("total", "count", "returned", "total_count", "total_points")
+_COUNT_KEYS = ("total", "count", "returned", "total_count", "total_points", "total_groups")
+
+_ITEM_SCOPED_TOOLS = frozenset(
+    {
+        "get_item",
+        "get_values",
+        "list_files",
+        "get_item_tags",
+        "get_item_links",
+        "get_comments",
+        "get_protocols",
+        "get_signatures",
+        "wiki_get_page",
+    }
+)
+
+_FILE_SCOPED_TOOLS = frozenset(
+    {
+        "extract_file_key_values",
+        "extract_file_data",
+        "list_file_columns",
+        "get_file_columns",
+        "download_file",
+    }
+)
+
+_GLOBAL_SCHEMA_TOOLS = frozenset(
+    {
+        "list_value_types",
+        "list_tags",
+        "list_equipment",
+        "list_action_types",
+        "list_file_types",
+        "list_users",
+        "list_audit_rules",
+    }
+)
+
+_LINK_ITEM_KEYS = (
+    "source_item_id",
+    "target_item_id",
+    "from_item_id",
+    "to_item_id",
+    "linked_item_id",
+    "related_item_id",
+    "other_item_id",
+    "item_id",
+)
+
+_HYPOTHESIS_AGGREGATE_KEYS = (
+    "headline",
+    "run_count",
+    "evidence_count",
+    "support_count",
+    "contradict_count",
+    "summary_stats",
+    "aggregates",
+)
 
 
 def _as_int(val: Any) -> int | None:
@@ -106,7 +165,10 @@ def _error_result(message: str) -> dict[str, Any]:
     return {"isError": True, "content": [{"type": "text", "text": message}]}
 
 
-def _extract_list_envelope(payload: Any, preferred_keys: tuple[str, ...] = _LIST_ENVELOPE_KEYS) -> tuple[list[Any] | None, str | None]:
+def _extract_list_envelope(
+    payload: Any,
+    preferred_keys: tuple[str, ...] = _LIST_ENVELOPE_KEYS,
+) -> tuple[list[Any] | None, str | None]:
     if isinstance(payload, list):
         return payload, None
     if isinstance(payload, Mapping):
@@ -150,6 +212,7 @@ class MaskedMcpProxy:
         self._upstream_tools: set[str] | None = None
         self._indexed = False
         self._file_index_complete = False
+        self._series_meta_complete = False
         self._projects: dict[int, dict[str, Any]] = {}
         self._folders: dict[int, dict[str, Any]] = {}
         self._items: dict[int, dict[str, Any]] = {}
@@ -200,7 +263,10 @@ class MaskedMcpProxy:
             return
         existing = self._items.get(iid, {})
         merged = dict(existing)
+        existing_tags = existing.get("tags")
         merged.update(rec)
+        if not merged.get("tags") and existing_tags:
+            merged["tags"] = existing_tags
         self._items[iid] = merged
         embedded_vals = rec.get("values")
         if isinstance(embedded_vals, list):
@@ -208,6 +274,40 @@ class MaskedMcpProxy:
             for v in embedded_vals:
                 if isinstance(v, Mapping):
                     self._item_values[iid].append(dict(v))
+
+    def _target_project_ids(self) -> list[int]:
+        if self.holdout.allowed_projects is not None:
+            return sorted(self.holdout.allowed_projects)
+        return sorted(self._projects)
+
+    def _list_items_with_tags(self, project_id: int | None) -> Any | None:
+        args: dict[str, Any] = {"include_tags": True}
+        if project_id is not None:
+            args["project_id"] = project_id
+        payload = self._safe_upstream_payload("list_items", args)
+        if payload is not None:
+            return payload
+        fallback_args = {"project_id": project_id} if project_id is not None else {}
+        return self._safe_upstream_payload("list_items", fallback_args)
+
+    def _index_project_values(self, project_id: int | None, project_item_ids: list[int]) -> None:
+        args = {"project_id": project_id} if project_id is not None else {}
+        v_payload = self._safe_upstream_payload("query_values", args)
+        v_rows, _ = _extract_list_envelope(v_payload, ("values", "results", "items"))
+        for v in v_rows or ():
+            if isinstance(v, Mapping):
+                viid = _as_int(v.get("item_id"))
+                if viid is not None:
+                    self._item_values.setdefault(viid, []).append(dict(v))
+        truncated = isinstance(v_payload, Mapping) and bool(
+            v_payload.get("truncated") or v_payload.get("has_more")
+        )
+        if truncated and "get_values" in self._upstream_tool_names():
+            for iid in project_item_ids:
+                gv_payload = self._safe_upstream_payload("get_values", {"item_id": iid})
+                gv_rows, _ = _extract_list_envelope(gv_payload, ("values", "results", "items"))
+                if gv_rows:
+                    self._item_values[iid] = [dict(v) for v in gv_rows if isinstance(v, Mapping)]
 
     def _recompute_hidden(self) -> None:
         hidden_folders = set(self.holdout.excluded_folder_ids)
@@ -271,74 +371,70 @@ class MaskedMcpProxy:
 
         proj_payload = self._safe_upstream_payload("list_projects", {})
         proj_rows, _ = _extract_list_envelope(proj_payload, ("projects", "items", "results"))
-        project_ids: list[int] = []
         if proj_rows:
             for p in proj_rows:
                 if isinstance(p, Mapping):
-                    pid = _as_int(p.get("id") if "id" in p else p.get("project_id"))
+                    pid = _first_int(p, "id", "project_id")
                     if pid is not None:
                         self._projects[pid] = dict(p)
-                        project_ids.append(pid)
 
-        if project_ids:
-            for pid in project_ids:
+        target_pids = self._target_project_ids()
+        if target_pids:
+            for pid in target_pids:
                 f_payload = self._safe_upstream_payload("list_folders", {"project_id": pid})
                 f_rows, _ = _extract_list_envelope(f_payload, ("folders", "items", "results"))
                 for f in f_rows or ():
                     if isinstance(f, Mapping):
-                        fid = _as_int(f.get("id") if "id" in f else f.get("folder_id"))
+                        fid = _first_int(f, "id", "folder_id")
                         if fid is not None:
                             row = dict(f)
                             row.setdefault("project_id", pid)
                             self._folders[fid] = row
 
-                i_payload = self._safe_upstream_payload("list_items", {"project_id": pid})
+                i_payload = self._list_items_with_tags(pid)
                 i_rows, _ = _extract_list_envelope(i_payload, ("items", "results"))
+                project_item_ids: list[int] = []
                 for it in i_rows or ():
                     if isinstance(it, Mapping):
                         row = dict(it)
                         row.setdefault("project_id", pid)
                         self._index_item_record(row)
+                        iid = _item_id_of(row)
+                        if iid is not None:
+                            project_item_ids.append(iid)
 
                 if self.holdout.max_temperature_c is not None:
-                    v_payload = self._safe_upstream_payload("query_values", {"project_id": pid})
-                    v_rows, _ = _extract_list_envelope(v_payload, ("values", "results", "items"))
-                    for v in v_rows or ():
-                        if isinstance(v, Mapping):
-                            viid = _as_int(v.get("item_id"))
-                            if viid is not None:
-                                self._item_values.setdefault(viid, []).append(dict(v))
+                    self._index_project_values(pid, project_item_ids)
         else:
             f_payload = self._safe_upstream_payload("list_folders", {})
             f_rows, _ = _extract_list_envelope(f_payload, ("folders", "items", "results"))
             for f in f_rows or ():
                 if isinstance(f, Mapping):
-                    fid = _as_int(f.get("id") if "id" in f else f.get("folder_id"))
+                    fid = _first_int(f, "id", "folder_id")
                     if fid is not None:
                         self._folders[fid] = dict(f)
 
-            i_payload = self._safe_upstream_payload("list_items", {})
+            i_payload = self._list_items_with_tags(None)
             i_rows, _ = _extract_list_envelope(i_payload, ("items", "results"))
+            all_item_ids: list[int] = []
             for it in i_rows or ():
                 if isinstance(it, Mapping):
                     self._index_item_record(it)
+                    iid = _item_id_of(it)
+                    if iid is not None:
+                        all_item_ids.append(iid)
 
             if self.holdout.max_temperature_c is not None:
-                v_payload = self._safe_upstream_payload("query_values", {})
-                v_rows, _ = _extract_list_envelope(v_payload, ("values", "results", "items"))
-                for v in v_rows or ():
-                    if isinstance(v, Mapping):
-                        viid = _as_int(v.get("item_id"))
-                        if viid is not None:
-                            self._item_values.setdefault(viid, []).append(dict(v))
+                self._index_project_values(None, all_item_ids)
 
         self._recompute_hidden()
 
-        if self.holdout.max_temperature_c is not None and len(self._items) <= 200:
+        if self.holdout.max_temperature_c is not None:
             needs_detail = [
                 iid
                 for iid, it in self._items.items()
-                if iid not in self._hidden_item_ids and "description" not in it
+                if iid not in self._hidden_item_ids
+                and ("description" not in it or ("entries" not in it and "notes" not in it))
             ]
             for iid in needs_detail:
                 detail = self._safe_upstream_payload("get_item", {"item_id": iid})
@@ -352,27 +448,30 @@ class MaskedMcpProxy:
         if self._file_index_complete:
             return
         self._file_index_complete = True
-        for iid in list(self._items):
+        item_ids = set(self._items) | set(self.holdout.excluded_item_ids)
+        for iid in sorted(item_ids):
             f_payload = self._safe_upstream_payload("list_files", {"item_id": iid})
             f_rows, _ = _extract_list_envelope(f_payload, ("files", "items", "results"))
             for f in f_rows or ():
                 if isinstance(f, Mapping):
-                    fid = _as_int(f.get("id") if "id" in f else f.get("file_id"))
+                    fid = _first_int(f, "id", "file_id")
                     if fid is not None:
                         self._file_to_item[fid] = iid
 
     def _ensure_series_meta(self) -> None:
         self._ensure_index()
-        if self._series_meta:
+        if self._series_meta_complete:
             return
-        pids = list(self._projects) if self._projects else [None]
-        for pid in pids:
+        self._series_meta_complete = True
+        pids = self._target_project_ids()
+        targets: list[int | None] = list(pids) if pids else [None]
+        for pid in targets:
             args = {"project_id": pid} if pid is not None else {}
             payload = self._safe_upstream_payload("list_series", args)
             rows, _ = _extract_list_envelope(payload, ("series", "items", "results"))
             for s in rows or ():
                 if isinstance(s, Mapping):
-                    sid = _as_int(s.get("id") if "id" in s else s.get("series_id"))
+                    sid = _first_int(s, "id", "series_id")
                     if sid is not None:
                         self._series_meta[sid] = dict(s)
 
@@ -388,6 +487,21 @@ class MaskedMcpProxy:
                 self._index_item_record(detail)
                 self._recompute_hidden()
                 return item_id in self._hidden_item_ids
+            if self.holdout.allowed_projects is not None:
+                return True
+        return False
+
+    def _is_file_hidden(self, file_id: int | None) -> bool:
+        if file_id is None:
+            return False
+        self._ensure_index()
+        if file_id not in self._file_to_item:
+            self._ensure_file_index()
+        owner_iid = self._file_to_item.get(file_id)
+        if owner_iid is not None:
+            return self._is_item_hidden(owner_iid)
+        if self.holdout.is_active() and "list_files" in self._upstream_tool_names():
+            return True
         return False
 
     def _is_record_visible(self, record: Mapping[str, Any], *, allow_generic_id: bool = True) -> bool:
@@ -438,6 +552,75 @@ class MaskedMcpProxy:
 
         return True
 
+    def _is_link_record_visible(self, rec: Mapping[str, Any]) -> bool:
+        has_explicit_endpoint = False
+        for key in _LINK_ITEM_KEYS:
+            val = _as_int(rec.get(key))
+            if val is not None:
+                has_explicit_endpoint = True
+                if self._is_item_hidden(val):
+                    return False
+        if not has_explicit_endpoint:
+            generic = _as_int(rec.get("id"))
+            if generic is not None and self._is_item_hidden(generic):
+                return False
+        return self._is_record_visible(rec, allow_generic_id=False)
+
+    def _is_search_hit_visible(self, hit: Mapping[str, Any]) -> bool:
+        hit_type = str(hit.get("type") or hit.get("entity_type") or hit.get("kind") or "").strip().lower()
+        if hit_type == "folder":
+            pid = _project_id_of(hit)
+            if pid is not None and not self.holdout.is_project_allowed(pid):
+                return False
+            fid = _first_int(hit, "folder_id", "id")
+            if fid is not None and fid in self._hidden_folder_ids:
+                return False
+            if fid is not None and fid in self._folders:
+                if not self.holdout.is_project_allowed(_project_id_of(self._folders[fid])):
+                    return False
+            if self.holdout.cutoff_date is not None:
+                rec_date = parse_record_date(hit)
+                if rec_date is not None and rec_date > self.holdout.cutoff_date:
+                    return False
+            if self.holdout.max_temperature_c is not None:
+                max_t = extract_max_temperature_c(hit)
+                if max_t is not None and max_t > self.holdout.max_temperature_c:
+                    return False
+            return True
+        if hit_type == "project":
+            return self.holdout.is_project_allowed(_first_int(hit, "project_id", "id"))
+        if hit_type == "file":
+            file_id = _first_int(hit, "file_id", "id")
+            if file_id is not None and self._is_file_hidden(file_id):
+                return False
+            return self._is_record_visible(hit, allow_generic_id=False)
+        if hit_type == "hypothesis":
+            return self._filter_hypothesis_record(hit) is not None
+        return self._is_record_visible(hit, allow_generic_id=True)
+
+    def _filter_search_group(self, group: Mapping[str, Any]) -> dict[str, Any] | None:
+        meta_only = {k: v for k, v in group.items() if k != "passages"}
+        if not self._is_search_hit_visible(meta_only):
+            return None
+        out = dict(group)
+        raw_passages = out.get("passages")
+        if isinstance(raw_passages, list):
+            kept_passages = []
+            for p in raw_passages:
+                if not isinstance(p, Mapping):
+                    kept_passages.append(p)
+                    continue
+                pfid = _as_int(p.get("file_id"))
+                if pfid is not None and self._is_file_hidden(pfid):
+                    continue
+                if not self._is_record_visible(p, allow_generic_id=False):
+                    continue
+                kept_passages.append(dict(p))
+            if raw_passages and not kept_passages:
+                return None
+            out["passages"] = kept_passages
+        return out
+
     def _sanitize_item_dict(self, item: Mapping[str, Any]) -> dict[str, Any]:
         out = dict(item)
         for key in ("children", "links", "linked_items"):
@@ -445,19 +628,117 @@ class MaskedMcpProxy:
                 cleaned = []
                 for entry in out[key]:
                     if isinstance(entry, Mapping):
-                        if self._is_record_visible(entry):
-                            cleaned.append(entry)
-                    elif isinstance(entry, int):
-                        if not self._is_item_hidden(entry):
+                        if self._is_link_record_visible(entry):
                             cleaned.append(entry)
                     else:
-                        cleaned.append(entry)
+                        as_i = _as_int(entry)
+                        if as_i is not None:
+                            if not self._is_item_hidden(as_i):
+                                cleaned.append(entry)
+                        else:
+                            cleaned.append(entry)
                 out[key] = cleaned
         if isinstance(out.get("files"), list):
             out["files"] = [
                 f for f in out["files"]
                 if not isinstance(f, Mapping) or self._is_record_visible(f, allow_generic_id=False)
             ]
+        return out
+
+    def _sanitize_nested_cell_value(self, value: Any) -> tuple[Any, bool, bool]:
+        if isinstance(value, Mapping):
+            has_ref = _as_int(value.get("item_id")) is not None
+            if not self._is_record_visible(value, allow_generic_id=False):
+                return None, True, has_ref
+            cleaned_map: dict[str, Any] = {}
+            removed_any = False
+            nested_has_ref = has_ref
+            for k, v in value.items():
+                if k in ("item_ids", "excluded_item_ids") and isinstance(v, list):
+                    orig_ids = list(v)
+                    kept_ids = [x for x in orig_ids if not self._is_item_hidden(_as_int(x))]
+                    if len(kept_ids) != len(orig_ids):
+                        removed_any = True
+                    if orig_ids:
+                        nested_has_ref = True
+                    cleaned_map[k] = kept_ids
+                else:
+                    cv, rem, href = self._sanitize_nested_cell_value(v)
+                    if rem:
+                        removed_any = True
+                    if href:
+                        nested_has_ref = True
+                    if not (isinstance(v, Mapping) and cv is None and rem):
+                        cleaned_map[k] = cv
+            if has_ref or not removed_any:
+                return cleaned_map, removed_any, nested_has_ref
+            for list_key in ("hits", "items", "runs", "values", "points"):
+                if isinstance(value.get(list_key), list) and value[list_key] and not cleaned_map.get(list_key):
+                    return None, True, True
+            return cleaned_map, removed_any, nested_has_ref
+        if isinstance(value, list):
+            kept_list = []
+            removed_any = False
+            any_ref = False
+            for elem in value:
+                ce, rem, href = self._sanitize_nested_cell_value(elem)
+                if rem:
+                    removed_any = True
+                if href:
+                    any_ref = True
+                if isinstance(elem, Mapping) and ce is None and rem:
+                    continue
+                kept_list.append(ce)
+            return kept_list, removed_any, any_ref
+        return value, False, False
+
+    def _filter_series_row(self, row: Mapping[str, Any]) -> dict[str, Any] | None:
+        row_meta = {k: v for k, v in row.items() if k != "cells"}
+        if not self._is_record_visible(row_meta, allow_generic_id=False):
+            return None
+        out = dict(row)
+        for id_list_key in ("item_ids", "excluded_item_ids"):
+            if isinstance(out.get(id_list_key), list):
+                orig = out[id_list_key]
+                kept = [x for x in orig if not self._is_item_hidden(_as_int(x))]
+                if orig and not kept and id_list_key == "item_ids":
+                    return None
+                out[id_list_key] = kept
+
+        if "cells" in out:
+            raw_cells = out["cells"]
+            if isinstance(raw_cells, Mapping):
+                cleaned_cells: dict[str, Any] = {}
+                had_cell_item_refs = False
+                remaining_cell_items = 0
+                for col, cval in raw_cells.items():
+                    cc, rem, href = self._sanitize_nested_cell_value(cval)
+                    if href:
+                        had_cell_item_refs = True
+                    if isinstance(cval, Mapping) and cc is None and rem:
+                        continue
+                    if isinstance(cval, list) and href and not cc:
+                        continue
+                    if href:
+                        remaining_cell_items += 1
+                    cleaned_cells[col] = cc
+                if had_cell_item_refs and remaining_cell_items == 0:
+                    return None
+                out["cells"] = cleaned_cells
+            elif isinstance(raw_cells, list):
+                kept_cells = []
+                had_cell_item_refs = False
+                for cval in raw_cells:
+                    cc, rem, href = self._sanitize_nested_cell_value(cval)
+                    if href:
+                        had_cell_item_refs = True
+                    if isinstance(cval, Mapping) and cc is None and rem:
+                        continue
+                    kept_cells.append(cc)
+                if had_cell_item_refs and not kept_cells:
+                    return None
+                out["cells"] = kept_cells
+
         return out
 
     def _filter_series_record(self, series: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -472,17 +753,62 @@ class MaskedMcpProxy:
             if rec_date is not None and rec_date > self.holdout.cutoff_date:
                 return None
 
+        plan = series.get("plan")
+        if isinstance(plan, Mapping):
+            plan_pid = _project_id_of(plan)
+            if plan_pid is not None and not self.holdout.is_project_allowed(plan_pid):
+                return None
+            plan_fid = _folder_id_of(plan)
+            if plan_fid is not None and plan_fid in self._hidden_folder_ids:
+                return None
+            if self.holdout.cutoff_date is not None:
+                plan_date = parse_record_date(plan)
+                if plan_date is not None and plan_date > self.holdout.cutoff_date:
+                    return None
+            if self.holdout.max_temperature_c is not None:
+                plan_t = extract_max_temperature_c(plan)
+                if plan_t is not None and plan_t > self.holdout.max_temperature_c:
+                    return None
+
+        if self.holdout.max_temperature_c is not None:
+            meta_only = {k: v for k, v in series.items() if k not in ("rows", "points", "items", "runs", "plan")}
+            series_t = extract_max_temperature_c(meta_only)
+            if series_t is not None and series_t > self.holdout.max_temperature_c:
+                return None
+
         out = dict(series)
-        if isinstance(out.get("item_ids"), list):
-            out["item_ids"] = [
-                iid for iid in out["item_ids"] if not self._is_item_hidden(_as_int(iid))
-            ]
+        for id_list_key in ("item_ids", "excluded_item_ids"):
+            if isinstance(out.get(id_list_key), list):
+                out[id_list_key] = [
+                    iid for iid in out[id_list_key] if not self._is_item_hidden(_as_int(iid))
+                ]
+
+        if isinstance(plan, Mapping):
+            cleaned_plan = dict(plan)
+            for id_list_key in ("item_ids", "excluded_item_ids"):
+                if isinstance(cleaned_plan.get(id_list_key), list):
+                    cleaned_plan[id_list_key] = [
+                        iid for iid in cleaned_plan[id_list_key] if not self._is_item_hidden(_as_int(iid))
+                    ]
+            if isinstance(cleaned_plan.get("points"), list):
+                cleaned_plan["points"] = [
+                    fr
+                    for p in cleaned_plan["points"]
+                    for fr in (self._filter_series_row(p) if isinstance(p, Mapping) else p,)
+                    if fr is not None
+                ]
+            out["plan"] = cleaned_plan
+
         for rows_key in ("rows", "points", "items", "runs"):
             if isinstance(out.get(rows_key), list):
-                filtered_rows = [
-                    r for r in out[rows_key]
-                    if not isinstance(r, Mapping) or self._is_record_visible(r, allow_generic_id=False)
-                ]
+                filtered_rows = []
+                for r in out[rows_key]:
+                    if isinstance(r, Mapping):
+                        fr = self._filter_series_row(r)
+                        if fr is not None:
+                            filtered_rows.append(fr)
+                    else:
+                        filtered_rows.append(r)
                 out[rows_key] = filtered_rows
                 for ck in _COUNT_KEYS:
                     if ck in out and isinstance(out[ck], int):
@@ -511,12 +837,15 @@ class MaskedMcpProxy:
         out = dict(hyp)
         had_item_refs = False
         remaining_refs = 0
+        stripped_any = False
 
         if isinstance(out.get("item_ids"), list):
             orig = out["item_ids"]
             if orig:
                 had_item_refs = True
             filtered_ids = [x for x in orig if not self._is_item_hidden(_as_int(x))]
+            if len(filtered_ids) != len(orig):
+                stripped_any = True
             out["item_ids"] = filtered_ids
             remaining_refs += len(filtered_ids)
 
@@ -529,6 +858,8 @@ class MaskedMcpProxy:
                     r for r in orig
                     if not isinstance(r, Mapping) or self._is_record_visible(r, allow_generic_id=(ref_key == "items"))
                 ]
+                if len(filtered_refs) != len(orig):
+                    stripped_any = True
                 out[ref_key] = filtered_refs
                 remaining_refs += len(filtered_refs)
 
@@ -536,13 +867,20 @@ class MaskedMcpProxy:
             return None
 
         if isinstance(out.get("children"), list):
+            orig_children = out["children"]
             cleaned_children = []
-            for ch in out["children"]:
+            for ch in orig_children:
                 if isinstance(ch, Mapping):
                     filtered_ch = self._filter_hypothesis_record(ch)
                     if filtered_ch is not None:
                         cleaned_children.append(filtered_ch)
+                    else:
+                        stripped_any = True
             out["children"] = cleaned_children
+
+        if stripped_any:
+            for agg_key in _HYPOTHESIS_AGGREGATE_KEYS:
+                out.pop(agg_key, None)
 
         return out
 
@@ -629,44 +967,20 @@ class MaskedMcpProxy:
         req_pid = _as_int(args.get("project_id"))
         req_fid = _as_int(args.get("folder_id"))
         req_iid = _as_int(args.get("item_id") if "item_id" in args else args.get("id"))
+        verified_file_owner: int | None = None
 
-        if name in {
-            "get_item",
-            "get_values",
-            "list_files",
-            "get_item_tags",
-            "get_item_links",
-            "get_comments",
-            "get_protocols",
-            "get_signatures",
-            "wiki_get_page",
-        }:
+        if name in _ITEM_SCOPED_TOOLS:
             if req_iid is not None and self._is_item_hidden(req_iid):
                 self._record_audit(name, "masked", args)
                 return _error_result(f"Item {req_iid} not found")
 
-        if name in {
-            "extract_file_key_values",
-            "extract_file_data",
-            "list_file_columns",
-            "get_file_columns",
-            "download_file",
-        }:
+        if name in _FILE_SCOPED_TOOLS:
             file_id = _as_int(args.get("file_id"))
             if file_id is not None:
-                if file_id not in self._file_to_item:
-                    self._ensure_file_index()
-                owner_iid = self._file_to_item.get(file_id)
-                if owner_iid is not None and self._is_item_hidden(owner_iid):
+                if self._is_file_hidden(file_id):
                     self._record_audit(name, "masked", args)
                     return _error_result(f"File {file_id} not found")
-                if (
-                    owner_iid is None
-                    and self.holdout.allowed_projects is not None
-                    and "list_files" in self._upstream_tool_names()
-                ):
-                    self._record_audit(name, "masked", args)
-                    return _error_result(f"File {file_id} not found")
+                verified_file_owner = self._file_to_item.get(file_id)
 
         if name == "get_project_stats":
             if req_pid is not None and not self.holdout.is_project_allowed(req_pid):
@@ -674,6 +988,11 @@ class MaskedMcpProxy:
                 return _error_result(f"Project {req_pid} not found")
 
         if name == "find_hypotheses_for_item":
+            if "item_id" in args and args["item_id"] is not None:
+                scalar_iid = _as_int(args.get("item_id"))
+                if scalar_iid is not None and self._is_item_hidden(scalar_iid):
+                    self._record_audit(name, "masked", args)
+                    return _encode_tool_result({"hypotheses": []}, had_structured=False, is_json=True)
             raw_ids = args.get("item_ids")
             if isinstance(raw_ids, list):
                 visible_ids = [x for x in raw_ids if not self._is_item_hidden(_as_int(x))]
@@ -682,7 +1001,16 @@ class MaskedMcpProxy:
                     return _encode_tool_result({"hypotheses": []}, had_structured=False, is_json=True)
                 args["item_ids"] = visible_ids
 
-        if name in {"list_folders", "list_items", "query_values", "search", "search_semantic", "list_series", "list_hypotheses", "get_hypothesis_tree"}:
+        if name in {
+            "list_folders",
+            "list_items",
+            "query_values",
+            "search",
+            "search_semantic",
+            "list_series",
+            "list_hypotheses",
+            "get_hypothesis_tree",
+        }:
             if req_pid is not None and not self.holdout.is_project_allowed(req_pid):
                 self._record_audit(name, "masked", args)
                 key_map = {
@@ -690,7 +1018,7 @@ class MaskedMcpProxy:
                     "list_items": "items",
                     "query_values": "values",
                     "search": "results",
-                    "search_semantic": "results",
+                    "search_semantic": "groups",
                     "list_series": "series",
                     "list_hypotheses": "hypotheses",
                     "get_hypothesis_tree": "hypotheses",
@@ -698,7 +1026,7 @@ class MaskedMcpProxy:
                 return _encode_tool_result({key_map[name]: [], "total": 0}, had_structured=False, is_json=True)
             if req_fid is not None and req_fid in self._hidden_folder_ids:
                 self._record_audit(name, "masked", args)
-                key_name = "items" if name == "list_items" else "results"
+                key_name = "items" if name == "list_items" else ("groups" if name == "search_semantic" else "results")
                 return _encode_tool_result({key_name: [], "total": 0}, had_structured=False, is_json=True)
 
         try:
@@ -713,8 +1041,33 @@ class MaskedMcpProxy:
 
         payload, had_structured, is_json = _decode_tool_result(raw_res)
         if not is_json:
-            self._record_audit(name, "allowed", args)
-            return raw_res
+            if not self.holdout.is_active() or name in _GLOBAL_SCHEMA_TOOLS:
+                self._record_audit(name, "allowed", args)
+                return raw_res
+            if name in _FILE_SCOPED_TOOLS and verified_file_owner is not None and not self._is_item_hidden(verified_file_owner):
+                if (
+                    self.holdout.max_temperature_c is not None
+                    and isinstance(payload, str)
+                    and any(t > self.holdout.max_temperature_c for t in extract_temperatures_c_from_text(payload))
+                ):
+                    self._record_audit(name, "masked", args)
+                    return _error_result(f"File {args.get('file_id')} not found")
+                self._record_audit(name, "allowed", args)
+                return raw_res
+            if name in {"wiki_get_page", "get_protocols", "get_comments"} and req_iid is not None and not self._is_item_hidden(req_iid):
+                if (
+                    self.holdout.max_temperature_c is not None
+                    and isinstance(payload, str)
+                    and any(t > self.holdout.max_temperature_c for t in extract_temperatures_c_from_text(payload))
+                ):
+                    self._record_audit(name, "masked", args)
+                    return _error_result(f"Item {req_iid} not found")
+                self._record_audit(name, "allowed", args)
+                return raw_res
+            self._record_audit(name, "masked", args)
+            return _error_result(
+                f"Tool '{name}' returned non-JSON output that cannot be verified under active holdout"
+            )
 
         filtered, blocked_error = self._filter_tool_payload(name, args, payload)
         if blocked_error is not None:
@@ -737,7 +1090,7 @@ class MaskedMcpProxy:
                 for p in rows:
                     if not isinstance(p, Mapping):
                         continue
-                    pid = _as_int(p.get("id") if "id" in p else p.get("project_id"))
+                    pid = _first_int(p, "id", "project_id")
                     if self.holdout.is_project_allowed(pid):
                         cleaned = dict(p)
                         if pid is not None and "item_count" in cleaned:
@@ -756,7 +1109,7 @@ class MaskedMcpProxy:
                 for f in rows:
                     if not isinstance(f, Mapping):
                         continue
-                    fid = _as_int(f.get("id") if "id" in f else f.get("folder_id"))
+                    fid = _first_int(f, "id", "folder_id")
                     pid = _project_id_of(f)
                     if fid is not None and fid in self._hidden_folder_ids:
                         continue
@@ -791,6 +1144,15 @@ class MaskedMcpProxy:
                     return None, f"Item {iid} not found"
                 return self._sanitize_item_dict(payload), None
 
+        if name == "get_item_links":
+            rows, key = _extract_list_envelope(payload, ("links", "items", "results"))
+            if rows is not None:
+                visible = [
+                    r for r in rows
+                    if not isinstance(r, Mapping) or self._is_link_record_visible(r)
+                ]
+                return _rebuild_list_envelope(payload, key, visible), None
+
         if name in {"query_values", "get_values", "correlate_values", "check_value_drift", "report_value_issues"}:
             rows, key = _extract_list_envelope(payload, ("values", "results", "rows", "issues", "items"))
             if rows is not None:
@@ -802,26 +1164,41 @@ class MaskedMcpProxy:
 
         if name in {"search", "search_semantic"}:
             if isinstance(payload, Mapping):
+                if isinstance(payload.get("groups"), list):
+                    kept_groups = []
+                    for g in payload["groups"]:
+                        if isinstance(g, Mapping):
+                            fg = self._filter_search_group(g)
+                            if fg is not None:
+                                kept_groups.append(fg)
+                    out = _rebuild_list_envelope(payload, "groups", kept_groups)
+                    if isinstance(out, dict) and isinstance(out.get("total_passages"), int):
+                        out["total_passages"] = sum(
+                            len(g.get("passages", [])) for g in kept_groups if isinstance(g.get("passages"), list)
+                        )
+                    return out, None
                 if any(k in payload for k in ("items", "folders", "files", "values", "hypotheses")) and "results" not in payload:
                     out = dict(payload)
                     if isinstance(out.get("items"), list):
                         out["items"] = [
                             self._sanitize_item_dict(x)
                             for x in out["items"]
-                            if isinstance(x, Mapping) and self._is_record_visible(x)
+                            if isinstance(x, Mapping) and self._is_search_hit_visible(x)
                         ]
                     if isinstance(out.get("folders"), list):
                         out["folders"] = [
                             f for f in out["folders"]
                             if isinstance(f, Mapping)
-                            and _as_int(f.get("id") if "id" in f else f.get("folder_id")) not in self._hidden_folder_ids
+                            and _first_int(f, "id", "folder_id") not in self._hidden_folder_ids
                             and self.holdout.is_project_allowed(_project_id_of(f))
                         ]
                     for rk in ("files", "values"):
                         if isinstance(out.get(rk), list):
                             out[rk] = [
                                 x for x in out[rk]
-                                if isinstance(x, Mapping) and self._is_record_visible(x, allow_generic_id=False)
+                                if isinstance(x, Mapping)
+                                and (rk != "files" or not self._is_file_hidden(_first_int(x, "file_id", "id")))
+                                and self._is_record_visible(x, allow_generic_id=False)
                             ]
                     if isinstance(out.get("hypotheses"), list):
                         out["hypotheses"] = [
@@ -832,13 +1209,15 @@ class MaskedMcpProxy:
                             if fh is not None
                         ]
                     return out, None
-            rows, key = _extract_list_envelope(payload, ("results", "items", "hits"))
+            rows, key = _extract_list_envelope(payload, ("groups", "results", "items", "hits"))
             if rows is not None:
-                visible = [
-                    self._sanitize_item_dict(r) if isinstance(r, Mapping) else r
-                    for r in rows
-                    if not isinstance(r, Mapping) or self._is_record_visible(r)
-                ]
+                visible = []
+                for r in rows:
+                    if not isinstance(r, Mapping):
+                        visible.append(r)
+                    elif self._is_search_hit_visible(r):
+                        hit_type = str(r.get("type") or r.get("entity_type") or "").strip().lower()
+                        visible.append(dict(r) if hit_type == "folder" else self._sanitize_item_dict(r))
                 return _rebuild_list_envelope(payload, key, visible), None
 
         if name == "list_series":
@@ -848,7 +1227,7 @@ class MaskedMcpProxy:
                 for s in rows:
                     if not isinstance(s, Mapping):
                         continue
-                    sid = _as_int(s.get("id") if "id" in s else s.get("series_id"))
+                    sid = _first_int(s, "id", "series_id")
                     if sid is not None:
                         self._series_meta[sid] = dict(s)
                     filtered_s = self._filter_series_record(s)
@@ -861,17 +1240,94 @@ class MaskedMcpProxy:
                 sid = _as_int(args.get("series_id") or payload.get("series_id") or payload.get("id"))
                 merged = dict(payload)
                 if sid is not None:
-                    if sid not in self._series_meta:
+                    if sid not in self._series_meta and not self._series_meta_complete:
                         self._ensure_series_meta()
                     meta = self._series_meta.get(sid)
                     if meta:
-                        for mk in ("project_id", "target_folder_id", "folder_id"):
+                        for mk in ("project_id", "target_folder_id", "folder_id", "plan"):
                             if merged.get(mk) is None and meta.get(mk) is not None:
                                 merged[mk] = meta[mk]
+                    elif (
+                        self.holdout.allowed_projects is not None
+                        and _project_id_of(merged) is None
+                        and "list_series" in self._upstream_tool_names()
+                    ):
+                        return None, f"Series {sid} not found"
                 filtered_s = self._filter_series_record(merged)
                 if filtered_s is None:
                     return None, f"Series {sid} not found"
                 return filtered_s, None
+
+        if name == "find_hypotheses_for_item":
+            if isinstance(payload, Mapping):
+                if isinstance(payload.get("hypotheses"), list):
+                    visible = [
+                        fh
+                        for h in payload["hypotheses"]
+                        if isinstance(h, Mapping)
+                        for fh in (self._filter_hypothesis_record(h),)
+                        if fh is not None
+                    ]
+                    return _rebuild_list_envelope(payload, "hypotheses", visible), None
+                for container_key in ("results", "items"):
+                    if isinstance(payload.get(container_key), list):
+                        kept_entries = []
+                        for entry in payload[container_key]:
+                            if not isinstance(entry, Mapping):
+                                continue
+                            if not self._is_record_visible(entry, allow_generic_id=False):
+                                continue
+                            cleaned_entry = dict(entry)
+                            if isinstance(cleaned_entry.get("hypotheses"), list):
+                                cleaned_entry["hypotheses"] = [
+                                    fh
+                                    for h in cleaned_entry["hypotheses"]
+                                    if isinstance(h, Mapping)
+                                    for fh in (self._filter_hypothesis_record(h),)
+                                    if fh is not None
+                                ]
+                            kept_entries.append(cleaned_entry)
+                        return _rebuild_list_envelope(payload, container_key, kept_entries), None
+                if all(_as_int(k) is not None for k in payload) and payload:
+                    cleaned_by_item: dict[str, Any] = {}
+                    for k, v in payload.items():
+                        ki = _as_int(k)
+                        if ki is not None and self._is_item_hidden(ki):
+                            continue
+                        if isinstance(v, list):
+                            cleaned_by_item[str(k)] = [
+                                fh
+                                for h in v
+                                if isinstance(h, Mapping)
+                                for fh in (self._filter_hypothesis_record(h),)
+                                if fh is not None
+                            ]
+                    return cleaned_by_item, None
+
+        if name == "get_hypothesis_tree":
+            if isinstance(payload, Mapping):
+                if isinstance(payload.get("root"), Mapping):
+                    filtered_root = self._filter_hypothesis_record(payload["root"])
+                    if filtered_root is None:
+                        return None, "Hypothesis tree not found"
+                    out = dict(payload)
+                    out["root"] = filtered_root
+                    return out, None
+                rows, key = _extract_list_envelope(payload, ("hypotheses", "tree", "roots", "results", "items"))
+                if rows is not None:
+                    visible = [
+                        fh
+                        for h in rows
+                        if isinstance(h, Mapping)
+                        for fh in (self._filter_hypothesis_record(h),)
+                        if fh is not None
+                    ]
+                    return _rebuild_list_envelope(payload, key, visible), None
+                if any(k in payload for k in ("id", "hypothesis_id", "runs", "children", "statement")):
+                    filtered_single = self._filter_hypothesis_record(payload)
+                    if filtered_single is None:
+                        return None, "Hypothesis tree not found"
+                    return filtered_single, None
 
         if name in {"list_hypotheses", "find_hypotheses_for_item", "get_hypothesis_tree"}:
             rows, key = _extract_list_envelope(payload, ("hypotheses", "results", "items", "tree"))
@@ -901,7 +1357,7 @@ class MaskedMcpProxy:
                 for f in rows:
                     if not isinstance(f, Mapping):
                         continue
-                    fid = _as_int(f.get("id") if "id" in f else f.get("file_id"))
+                    fid = _first_int(f, "id", "file_id")
                     fiid = _as_int(f.get("item_id")) if "item_id" in f else req_iid
                     if fid is not None and fiid is not None:
                         self._file_to_item[fid] = fiid
@@ -912,7 +1368,7 @@ class MaskedMcpProxy:
                     visible.append(dict(f))
                 return _rebuild_list_envelope(payload, key, visible), None
 
-        if name in {"extract_file_key_values", "extract_file_data", "list_file_columns", "get_file_columns", "download_file"}:
+        if name in _FILE_SCOPED_TOOLS:
             if isinstance(payload, Mapping):
                 fid = _as_int(args.get("file_id") or payload.get("file_id"))
                 fiid = _as_int(payload.get("item_id"))

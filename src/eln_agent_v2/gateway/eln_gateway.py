@@ -241,7 +241,7 @@ class ElnGateway:
             if project_id is not None:
                 s_args["project_id"] = project_id
             res = self.mcp.call("search", **s_args)
-        rows = _unwrap_list(res, ("results", "items", "hits"))
+        rows = _unwrap_list(res, ("groups", "results", "items", "hits"))
         return rows[:limit]
 
     @staticmethod

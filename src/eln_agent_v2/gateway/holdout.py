@@ -5,20 +5,48 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 _DATE_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 _EXPLICIT_TEMP_C_RE = re.compile(
-    r"(?<![A-Za-z0-9._])(-?\d+(?:\.\d+)?)\s*(?:°\s*[Cc]|℃|deg\.?\s*[Cc]|degrees?\s*[Cc])(?![A-Za-z0-9])"
+    r"(?<![A-Za-z0-9.])(-?\d+(?:\.\d+)?)\s*(?:°\s*[Cc]|℃|deg\.?\s*[Cc]|degrees?\s*[Cc])(?![A-Za-z0-9])"
 )
 _BARE_TEMP_C_RE = re.compile(
-    r"(?<![A-Za-z0-9._])(-?\d+(?:\.\d+)?)\s*C(?![A-Za-z0-9])"
+    r"(?<![A-Za-z0-9.])(-?\d+(?:\.\d+)?)\s*C(?![A-Za-z0-9])"
 )
-_TEMP_KEY_TOKENS = ("temp", "temperature", "anneal_t", "t_anneal", "t_c", "max_t")
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
+_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_TEMP_SINGLE_TOKENS = frozenset({"temp", "temperature", "temperatures"})
+_TEMP_COMPOUND_KEYS = frozenset(
+    {
+        "anneal_t",
+        "t_anneal",
+        "t_c",
+        "t_k",
+        "max_t",
+        "min_t",
+        "target_t",
+        "setpoint_t",
+        "substrate_t",
+        "heater_t",
+    }
+)
 _CELSIUS_UNITS = {"c", "°c", "degc", "deg c", "celsius", "℃"}
 _KELVIN_UNITS = {"k", "kelvin"}
+_TEXT_SCAN_KEYS = (
+    "title",
+    "name",
+    "description",
+    "notes",
+    "statement",
+    "purpose",
+    "text",
+    "body",
+    "content",
+    "snippet",
+)
 
 
 @dataclass(frozen=True)
@@ -68,6 +96,15 @@ class HoldoutSpec:
     def from_json_file(cls, path: str | Path) -> HoldoutSpec:
         return cls.from_json(Path(path).read_text(encoding="utf-8"))
 
+    def is_active(self) -> bool:
+        return bool(
+            self.allowed_projects is not None
+            or self.cutoff_date is not None
+            or self.excluded_folder_ids
+            or self.excluded_item_ids
+            or self.max_temperature_c is not None
+        )
+
     def is_project_allowed(self, project_id: int | None) -> bool:
         if self.allowed_projects is None:
             return True
@@ -77,6 +114,8 @@ class HoldoutSpec:
 
 
 def parse_date_value(raw: Any) -> date | None:
+    if isinstance(raw, datetime):
+        return raw.date()
     if isinstance(raw, date):
         return raw
     if not isinstance(raw, str):
@@ -117,19 +156,38 @@ def extract_temperatures_c_from_text(text: str) -> list[float]:
     return temps
 
 
+def _key_tokens(key: str) -> list[str]:
+    spaced = _CAMEL_BOUNDARY_RE.sub(r"\1_\2", key.strip())
+    return _TOKEN_RE.findall(spaced.lower())
+
+
 def _is_temp_key(key: str) -> bool:
-    low = key.strip().lower()
-    return any(tok in low for tok in _TEMP_KEY_TOKENS)
+    tokens = _key_tokens(key)
+    if not tokens:
+        return False
+    if any(tok in _TEMP_SINGLE_TOKENS for tok in tokens):
+        return True
+    joined = "_".join(tokens)
+    if joined in _TEMP_COMPOUND_KEYS:
+        return True
+    for i in range(len(tokens) - 1):
+        if f"{tokens[i]}_{tokens[i + 1]}" in _TEMP_COMPOUND_KEYS:
+            return True
+    return False
+
+
+def _is_kelvin_key(key: str) -> bool:
+    tokens = _key_tokens(key)
+    return bool(tokens and tokens[-1] in _KELVIN_UNITS)
 
 
 def _extract_temps_from_mapping(mapping: Mapping[str, Any], out: list[float]) -> None:
     for k, v in mapping.items():
         ks = str(k)
-        low = ks.lower()
         if isinstance(v, (int, float)) and not isinstance(v, bool):
             if _is_temp_key(ks):
                 val = float(v)
-                if low.endswith("_k") or low.endswith("kelvin"):
+                if _is_kelvin_key(ks):
                     val -= 273.15
                 if -273.15 <= val <= 4000.0:
                     out.append(val)
@@ -138,7 +196,7 @@ def _extract_temps_from_mapping(mapping: Mapping[str, Any], out: list[float]) ->
             if _is_temp_key(ks):
                 try:
                     val = float(v.strip())
-                    if low.endswith("_k") or low.endswith("kelvin"):
+                    if _is_kelvin_key(ks):
                         val -= 273.15
                     if -273.15 <= val <= 4000.0:
                         out.append(val)
@@ -180,7 +238,7 @@ def extract_max_temperature_c(
     values: Sequence[Mapping[str, Any]] | None = None,
 ) -> float | None:
     temps: list[float] = []
-    for text_key in ("title", "name", "description", "notes", "statement", "purpose"):
+    for text_key in _TEXT_SCAN_KEYS:
         val = record.get(text_key)
         if isinstance(val, str) and val:
             temps.extend(extract_temperatures_c_from_text(val))
@@ -197,11 +255,22 @@ def extract_max_temperature_c(
                         temps.extend(extract_temperatures_c_from_text(tv))
 
     _extract_temps_from_mapping(record, temps)
+    _extract_temps_from_value_row(record, temps)
 
     for nested_key in ("properties", "metadata", "specs", "factors", "fixed"):
         nested = record.get(nested_key)
         if isinstance(nested, Mapping):
             _extract_temps_from_mapping(nested, temps)
+
+    for list_key in ("entries", "passages"):
+        entries = record.get(list_key)
+        if isinstance(entries, list):
+            for entry in entries:
+                if isinstance(entry, str):
+                    temps.extend(extract_temperatures_c_from_text(entry))
+                elif isinstance(entry, Mapping):
+                    _extract_temps_from_mapping(entry, temps)
+                    _extract_temps_from_value_row(entry, temps)
 
     embedded_values = record.get("values")
     if isinstance(embedded_values, list):
