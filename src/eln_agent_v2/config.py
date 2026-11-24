@@ -31,6 +31,7 @@ class AgentConfig:
     data_dir: Path | None = None
     omp_bin: str = "omp"
     llm_thinking: str = ""
+    enable_stage2_parser: bool = True
 
 
 def _parse_bool(raw: str | None, default: bool) -> bool:
@@ -107,4 +108,5 @@ def load_config(env: Mapping[str, str] | None = None) -> AgentConfig:
         data_dir=Path(_unwrap_quotes(data_dir_raw)) if data_dir_raw else None,
         omp_bin=omp_bin,
         llm_thinking=llm_thinking,
+        enable_stage2_parser=_parse_bool(src.get("ELN_AGENT_STAGE2_PARSER"), True),
     )

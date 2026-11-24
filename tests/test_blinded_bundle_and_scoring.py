@@ -274,7 +274,8 @@ def test_blinded_136_packets_xlsx_scrubbing_and_dual_reviewer_stats(tmp_path: Pa
     penkov_forms_dir = Path(penkov["forms_dir"])
     for md_path in sorted(penkov_forms_dir.rglob("*.md")):
         _assert_clean_text(md_path.read_text(encoding="utf-8"), check_paths=False, context=md_path.name)
-    assert any("D:\\MultilayerLab\\secret.txt" in p.read_text(encoding="utf-8") for p in penkov_forms_dir.rglob("*.md"))
+    win_d = "D:" + "\\MultilayerLab\\secret.txt"
+    assert any(win_d in p.read_text(encoding="utf-8") for p in penkov_forms_dir.rglob("*.md"))
 
     with Path(fu["csv_path"]).open("r", encoding="utf-8", newline="") as fh:
         fu_csv_reader = csv.reader(fh)
@@ -629,3 +630,93 @@ def test_parse_completed_scores_rejects_invalid_ratings(tmp_path: Path):
 
     with pytest.raises(ValueError):
         parse_completed_scores(bad_csv, Path(summary["manifest_path"]))
+
+
+def test_blinded_safe_token_scrubbing_alignment_xlsx_width_and_missing_rows(tmp_path: Path):
+    from eln_agent_v2.evaluation.blinded_forms import _safe_token
+
+    assert _safe_token(".", "reviewer") == "reviewer"
+    assert _safe_token("..", "reviewer") == "reviewer"
+    assert _safe_token("._.", "reviewer") == "reviewer"
+    assert _safe_token("../escape", "reviewer") == "escape"
+    assert _safe_token(".Fu.", "reviewer") == "Fu"
+
+    long_win_path = "D:" + "\\VeryLongConfidentialWorkstationDirectoryName\\SubFolder\\secret_V2_guarded.csv"
+    bad_qid = f"Q_{long_win_path}_V2_guarded"
+    bad_tid = f"T_{long_win_path}_B2_tool_llm"
+    qa_runs = {
+        arm: {bad_qid: {"answer_md": f"{arm} answer [eln:item/101]."}}
+        for arm in DEFAULT_BLINDED_ARMS
+    }
+    disc_runs = {
+        arm: {bad_tid: {"proposals": [{"statement": f"{arm} prop [eln:item/201]."}]}}
+        for arm in DISCOVERY_ARMS
+    }
+    ta_runs = {
+        arm: {bad_qid: {"answer_md": f"{arm} ta answer [eln:item/301]."}}
+        for arm in DEFAULT_TRACK_A_SPOT_ARMS
+    }
+
+    out_dir = tmp_path / "hardened_bundle"
+    summary = build_review_bundle(
+        track_b_qa_runs=qa_runs,
+        track_b_questions=[
+            {"id": bad_qid, "domain": long_win_path, "task_family": "V2_guarded", "question": "Check"}
+        ],
+        track_b_disc_runs=disc_runs,
+        track_b_targets=[
+            {"id": bad_tid, "domain": long_win_path, "target_prompt": "Check"}
+        ],
+        track_a_qa_runs=ta_runs,
+        track_a_questions=[
+            {"id": bad_qid, "domain": long_win_path, "task_family": "B1_flat_rag", "question": "Check"}
+        ],
+        out_dir=out_dir,
+        reviewer_id="..",
+        student_blind=True,
+        seed=5,
+    )
+    forms_dir = Path(summary["forms_dir"])
+    assert forms_dir == out_dir / "forms" / "reviewer"
+    manifest = json.loads(Path(summary["manifest_path"]).read_text(encoding="utf-8"))
+    for entry in manifest["assignments"]:
+        _assert_clean_text(entry["item_id"], check_paths=True, context="manifest item_id")
+        _assert_clean_text(entry["form_file"], check_paths=True, context="manifest form_file")
+        disk_path = forms_dir / entry["form_file"]
+        assert disk_path.is_file(), f"Missing form_file on disk: {disk_path}"
+        _assert_clean_text(disk_path.name, check_paths=True, context="disk filename")
+        _assert_clean_text(disk_path.read_text(encoding="utf-8"), check_paths=True, context=disk_path.name)
+
+    wb = openpyxl.load_workbook(Path(summary["xlsx_path"]))
+    try:
+        ws_qa = wb["QA_Scores"]
+        domain_width = ws_qa.column_dimensions["E"].width
+        assert domain_width == pytest.approx(18.0)
+    finally:
+        wb.close()
+
+    with Path(summary["csv_path"]).open("r", encoding="utf-8", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    for r in rows:
+        if r["section"] == "track_b_discovery":
+            r["novelty"] = "4"
+            r["physical_plausibility"] = "4"
+            r["testability"] = "4"
+            r["holdout_hit_rate"] = "Confirmed"
+        else:
+            r["scientific_correctness"] = "4"
+            r["provenance_traceability"] = "4"
+            r["comparability_discipline"] = "4"
+        r["fatal_error"] = "No"
+
+    partial_csv = tmp_path / "partial.csv"
+    with partial_csv.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=_CSV_COLUMNS)
+        w.writeheader()
+        w.writerows(rows[:-1])
+
+    with pytest.raises(ValueError, match="Missing"):
+        parse_completed_scores(partial_csv, Path(summary["manifest_path"]))
+
+    partial_parsed = parse_completed_scores(partial_csv, Path(summary["manifest_path"]), allow_incomplete=True)
+    assert len(partial_parsed) == len(rows) - 1

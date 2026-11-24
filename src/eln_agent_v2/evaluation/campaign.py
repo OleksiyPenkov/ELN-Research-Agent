@@ -70,8 +70,20 @@ def _resolve_holdout(item: Mapping[str, Any]) -> HoldoutSpec:
     return HoldoutSpec()
 
 
+def _json_default(value: Any) -> Any:
+    if isinstance(value, HoldoutSpec):
+        return value.to_json()
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def _input_sha256(items: list[dict[str, Any]]) -> str:
-    canonical = json.dumps(items, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    canonical = json.dumps(
+        items,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        default=_json_default,
+    )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -232,7 +244,13 @@ def _execute_trial_with_retries(
     sleep_fn: Callable[[float], None],
 ) -> dict[str, Any] | None:
     attempts = max(1, int(config.max_retries))
-    payload_item = item if "id" in item else {**item, "id": item_id}
+    raw_id = item.get("id")
+    has_nonempty_id = (
+        raw_id is not None
+        and not isinstance(raw_id, bool)
+        and bool(str(raw_id).strip())
+    )
+    payload_item = item if has_nonempty_id else {**item, "id": item_id}
 
     for attempt in range(attempts):
         try:

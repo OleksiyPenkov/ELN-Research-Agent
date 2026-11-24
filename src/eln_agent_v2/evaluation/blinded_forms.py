@@ -135,8 +135,10 @@ class BlindedPacketManifest:
 
 
 def _safe_token(raw: str, fallback: str) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw.strip())
-    return cleaned or fallback
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw.strip()).strip("._")
+    if not cleaned or cleaned in {".", ".."}:
+        return fallback
+    return cleaned
 
 
 def _arm_regex(extra_arms: Iterable[str] = ()) -> re.Pattern[str]:
@@ -156,6 +158,10 @@ def _redact_arm_names(text: str, system_label: str, extra_arms: Iterable[str] = 
 def _sanitize_cell_text(text: str, system_label: str, *, student_blind: bool, extra_arms: Iterable[str] = ()) -> str:
     cleaned = scrub_paths(text) if student_blind else text
     return _redact_arm_names(cleaned, system_label, extra_arms=extra_arms)
+
+
+def _sanitize_identifier(text: str, *, student_blind: bool, extra_arms: Iterable[str] = ()) -> str:
+    return _sanitize_cell_text(text, "redacted", student_blind=student_blind, extra_arms=extra_arms)
 
 
 def _format_value(val: Any) -> str:
@@ -218,7 +224,17 @@ def _render_qa_form(
     student_blind: bool,
     extra_arms: Iterable[str] = (),
 ) -> str:
-    qid = str(question.get("id") or "Q")
+    qid = _sanitize_identifier(
+        str(question.get("id") or "Q"),
+        student_blind=student_blind,
+        extra_arms=extra_arms,
+    )
+    safe_reviewer_text = _sanitize_cell_text(
+        reviewer_id,
+        system_label,
+        student_blind=student_blind,
+        extra_arms=extra_arms,
+    )
     domain = _sanitize_cell_text(
         str(question.get("domain") or "unspecified"),
         system_label,
@@ -247,7 +263,7 @@ def _render_qa_form(
     lines = [
         f"# Blinded Evaluation Form — {qid} — {system_label}",
         "",
-        f"- **Reviewer ID:** {reviewer_id}",
+        f"- **Reviewer ID:** {safe_reviewer_text}",
         f"- **Question ID:** {qid}",
         f"- **System Label:** {system_label}",
         f"- **Domain:** {domain}",
@@ -288,7 +304,17 @@ def _render_discovery_form(
     student_blind: bool,
     extra_arms: Iterable[str] = (),
 ) -> str:
-    tid = str(target.get("id") or target.get("target_id") or "D")
+    tid = _sanitize_identifier(
+        str(target.get("id") or target.get("target_id") or "D"),
+        student_blind=student_blind,
+        extra_arms=extra_arms,
+    )
+    safe_reviewer_text = _sanitize_cell_text(
+        reviewer_id,
+        system_label,
+        student_blind=student_blind,
+        extra_arms=extra_arms,
+    )
     domain = _sanitize_cell_text(
         str(target.get("domain") or "unspecified"),
         system_label,
@@ -317,7 +343,7 @@ def _render_discovery_form(
     lines = [
         f"# Blinded Discovery Evaluation Form — {tid} — {system_label}",
         "",
-        f"- **Reviewer ID:** {reviewer_id}",
+        f"- **Reviewer ID:** {safe_reviewer_text}",
         f"- **Target ID:** {tid}",
         f"- **System Label:** {system_label}",
         f"- **Domain:** {domain}",
@@ -407,9 +433,22 @@ def _generate_section_records(
                 )
                 default_family = "decoy_discovery" if item.get("is_decoy") else "hypothesis_discovery"
 
-            safe_item = _safe_token(item_id, "item")
-            safe_label = label.replace(" ", "_")
-            file_name = f"{safe_item}_{safe_label}.md"
+            clean_item_id = _sanitize_identifier(
+                item_id,
+                student_blind=student_blind,
+                extra_arms=extra_arms,
+            )
+            safe_item = _safe_token(clean_item_id, "item")
+            safe_label = _safe_token(label.replace(" ", "_"), "system")
+            file_name = _safe_token(
+                _sanitize_cell_text(
+                    f"{safe_item}_{safe_label}",
+                    label,
+                    student_blind=student_blind,
+                    extra_arms=extra_arms,
+                ),
+                f"form_{safe_label}",
+            ) + ".md"
             form_path = section_dir / file_name
             form_path.write_text(form_md, encoding="utf-8")
             form_paths.append(form_path)
@@ -427,16 +466,14 @@ def _generate_section_records(
                     ),
                     "section": section,
                     "kind": kind,
-                    "item_id": _sanitize_cell_text(item_id, label, student_blind=student_blind, extra_arms=extra_arms),
+                    "item_id": clean_item_id,
                     "system_label": label,
                     "arm": arm_name,
                     "domain": _sanitize_cell_text(raw_domain, label, student_blind=student_blind, extra_arms=extra_arms),
                     "task_family": _sanitize_cell_text(
                         raw_family, label, student_blind=student_blind, extra_arms=extra_arms
                     ),
-                    "form_file": _sanitize_cell_text(
-                        rel_file, label, student_blind=student_blind, extra_arms=extra_arms
-                    ),
+                    "form_file": rel_file,
                 }
             )
 
@@ -458,7 +495,10 @@ def _build_single_section_manifest(
     seed: int,
 ) -> BlindedPacketManifest:
     root = Path(out_dir)
-    safe_reviewer = _safe_token(reviewer_id, "reviewer")
+    safe_reviewer = _safe_token(
+        _sanitize_identifier(reviewer_id, student_blind=student_blind, extra_arms=arms),
+        "reviewer",
+    )
     forms_dir = root / "forms" / safe_reviewer
     manifests_dir = root / "manifests"
     manifests_dir.mkdir(parents=True, exist_ok=True)
@@ -587,6 +627,7 @@ def _populate_xlsx_sheet(
         ws.cell(row=1, column=col_idx).font = header_font
     ws.freeze_panes = "A2"
 
+    rendered_rows: list[list[Any]] = []
     for rec in records:
         row_values: list[Any] = []
         for col in columns:
@@ -597,6 +638,7 @@ def _populate_xlsx_sheet(
                 text = str(val)
                 row_values.append(scrub_paths(text) if student_blind else text)
         ws.append(row_values)
+        rendered_rows.append(row_values)
 
     max_row = len(records) + 1
     if max_row >= 2:
@@ -616,7 +658,13 @@ def _populate_xlsx_sheet(
 
     for idx, col_name in enumerate(headers, start=1):
         col_letter = openpyxl.utils.get_column_letter(idx)
-        max_len = max([len(col_name), *(len(str(rec.get(columns[idx - 1]) or "")) for rec in records)], default=12)
+        max_len = max(
+            [
+                len(col_name),
+                *(len(str(row[idx - 1])) for row in rendered_rows if row[idx - 1] is not None),
+            ],
+            default=12,
+        )
         ws.column_dimensions[col_letter].width = min(max(max_len + 3, 14), 48)
 
 
@@ -660,14 +708,17 @@ def build_review_bundle(
     seed: int = 42,
 ) -> dict[str, Any]:
     root = Path(out_dir)
-    safe_reviewer = _safe_token(reviewer_id, "reviewer")
+    all_arms = tuple(dict.fromkeys([*qa_arms, *discovery_arms, *track_a_arms]))
+    safe_reviewer = _safe_token(
+        _sanitize_identifier(reviewer_id, student_blind=student_blind, extra_arms=all_arms),
+        "reviewer",
+    )
     forms_dir = root / "forms" / safe_reviewer
     manifests_dir = root / "manifests"
     forms_dir.mkdir(parents=True, exist_ok=True)
     manifests_dir.mkdir(parents=True, exist_ok=True)
 
     rng = random.Random(seed)
-    all_arms = tuple(dict.fromkeys([*qa_arms, *discovery_arms, *track_a_arms]))
 
     section_specs: list[
         tuple[
@@ -840,7 +891,12 @@ def _read_raw_sheet_rows(sheet_path: Path) -> list[dict[str, Any]]:
     raise ValueError(f"Unsupported scoring sheet extension {sheet_path.suffix!r}; expected .csv or .xlsx")
 
 
-def parse_completed_scores(sheet_path: Path, manifest_path: Path) -> list[dict[str, Any]]:
+def parse_completed_scores(
+    sheet_path: Path,
+    manifest_path: Path,
+    *,
+    allow_incomplete: bool = False,
+) -> list[dict[str, Any]]:
     sheet = Path(sheet_path)
     manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
     manifest_index: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -903,6 +959,12 @@ def parse_completed_scores(sheet_path: Path, manifest_path: Path) -> list[dict[s
                 "has_fatal_error": fatal_error == "Yes",
                 "notes": _clean_cell(row.get("notes")),
             }
+        )
+
+    missing = sorted(set(manifest_index) - seen_keys)
+    if missing and not allow_incomplete:
+        raise ValueError(
+            f"Missing {len(missing)} manifest row(s) in {sheet}: {missing[:5]}"
         )
 
     return parsed

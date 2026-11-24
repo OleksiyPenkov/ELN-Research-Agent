@@ -4,12 +4,198 @@ import json
 import re
 import sys
 import time
+from collections.abc import Mapping
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 _EXAMINED_ZOTERO_LINE_RE = re.compile(r"Zotero items examined:\s*(.+)", re.IGNORECASE)
 _ZOTERO_TOKEN_RE = re.compile(r"\[zotero:([A-Za-z0-9_-]+)\]", re.IGNORECASE)
+_ZOTERO_SEARCH_TOOLS = frozenset(
+    {
+        "zotero_search_items",
+        "zotero_semantic_search",
+        "zotero_advanced_search",
+        "zotero_search_by_tag",
+        "zotero_search_by_citation_key",
+        "search",
+    }
+)
+_ZOTERO_METADATA_TOOLS = frozenset({"zotero_get_item_metadata", "metadata", "get_metadata", "fetch"})
+_ZOTERO_FULLTEXT_TOOLS = frozenset({"zotero_get_item_fulltext", "fulltext", "get_fulltext"})
+_ZOTERO_NOTES_TOOLS = frozenset({"zotero_get_notes", "notes", "get_notes"})
+
+
+def _format_zotero_authors(raw: Any) -> str:
+    if isinstance(raw, str):
+        return raw.strip()
+    if not isinstance(raw, list):
+        return ""
+    names: list[str] = []
+    for entry in raw:
+        if isinstance(entry, str) and entry.strip():
+            names.append(entry.strip())
+        elif isinstance(entry, Mapping):
+            name = str(entry.get("name") or "").strip()
+            if not name:
+                first = str(entry.get("firstName") or "").strip()
+                last = str(entry.get("lastName") or "").strip()
+                name = " ".join(part for part in (first, last) if part)
+            if name:
+                names.append(name)
+    return ", ".join(names)
+
+
+def _format_zotero_search_md(items: list[Any]) -> str:
+    lines = [f"# Search Results ({len(items)})", ""]
+    if not items:
+        lines.append("No items found.")
+        return "\n".join(lines)
+    for idx, item in enumerate(items, start=1):
+        if not isinstance(item, Mapping):
+            continue
+        data = item.get("data") if isinstance(item.get("data"), Mapping) else {}
+        key = str(item.get("key") or item.get("item_key") or data.get("key") or "").strip()
+        title = str(item.get("title") or data.get("title") or key or "Untitled").strip()
+        authors = _format_zotero_authors(item.get("authors") or item.get("creators") or data.get("creators"))
+        date_val = str(item.get("year") or item.get("date") or data.get("date") or "").strip()
+        venue = str(item.get("venue") or data.get("publicationTitle") or "").strip()
+        doi = str(item.get("doi") or data.get("DOI") or "").strip()
+        abstract = str(item.get("abstract") or data.get("abstractNote") or "").strip()
+        lines.append(f"## {idx}. {title}")
+        if key:
+            lines.append(f"**Item Key:** {key}")
+        if authors:
+            lines.append(f"**Authors:** {authors}")
+        if date_val:
+            lines.append(f"**Date:** {date_val}")
+        if venue:
+            lines.append(f"**Publication:** {venue}")
+        if doi:
+            lines.append(f"**DOI:** {doi}")
+        if abstract:
+            lines.append(f"**Abstract:** {abstract}")
+        lines.append("")
+    return "\n".join(lines).rstrip()
+
+
+def _format_zotero_metadata_md(item: Mapping[str, Any]) -> str:
+    data = item.get("data") if isinstance(item.get("data"), Mapping) else {}
+    key = str(item.get("key") or item.get("item_key") or data.get("key") or "").strip()
+    title = str(item.get("title") or data.get("title") or key or "Untitled").strip()
+    authors = _format_zotero_authors(item.get("authors") or item.get("creators") or data.get("creators"))
+    date_val = str(item.get("year") or item.get("date") or data.get("date") or "").strip()
+    venue = str(item.get("venue") or data.get("publicationTitle") or "").strip()
+    doi = str(item.get("doi") or data.get("DOI") or "").strip()
+    tags_raw = item.get("tags") or data.get("tags") or []
+    tags = [
+        t.strip() if isinstance(t, str) else str(t.get("tag") or t.get("name") or "").strip()
+        for t in (tags_raw if isinstance(tags_raw, list) else [])
+        if isinstance(t, (str, Mapping))
+    ]
+    tags = [t for t in tags if t]
+    abstract = str(item.get("abstract") or data.get("abstractNote") or "").strip()
+
+    lines = [f"# {title}", ""]
+    if key:
+        lines.append(f"**Item Key:** {key}")
+    if authors:
+        lines.append(f"**Authors:** {authors}")
+    if date_val:
+        lines.append(f"**Date:** {date_val}")
+    if venue:
+        lines.append(f"**Publication:** {venue}")
+    if doi:
+        lines.append(f"**DOI:** {doi}")
+    if tags:
+        lines.append(f"**Tags:** {', '.join(tags)}")
+    if abstract:
+        lines.extend(["", "## Abstract", "", abstract])
+    return "\n".join(lines).rstrip()
+
+
+def _format_zotero_notes_md(item_key: str, notes: list[Any]) -> str:
+    header = f"# Notes for {item_key}".strip() if item_key else "# Notes"
+    lines = [header, ""]
+    if not notes:
+        lines.append("No notes found.")
+        return "\n".join(lines)
+    for note in notes:
+        if isinstance(note, Mapping):
+            nkey = str(note.get("key") or note.get("title") or "").strip()
+            ntext = str(note.get("note") or note.get("text") or "").strip()
+            prefix = f"[{nkey}] " if nkey else ""
+            lines.append(f"- {prefix}{ntext}".rstrip())
+        elif str(note).strip():
+            lines.append(f"- {str(note).strip()}")
+    return "\n".join(lines).rstrip()
+
+
+def _adapt_zotero_tool_response(tool: str, res: Any) -> Any:
+    if isinstance(res, str):
+        return res
+    if isinstance(res, Mapping) and isinstance(res.get("result"), str):
+        return res
+
+    payload: Any = res.get("result") if isinstance(res, Mapping) and isinstance(res.get("result"), (Mapping, list)) else res
+
+    if tool in _ZOTERO_SEARCH_TOOLS:
+        if isinstance(payload, list):
+            return _format_zotero_search_md(payload)
+        if isinstance(payload, Mapping):
+            for key in ("items", "results", "hits"):
+                val = payload.get(key)
+                if isinstance(val, list):
+                    return _format_zotero_search_md(val)
+            if payload.get("key") or payload.get("item_key") or payload.get("title"):
+                return _format_zotero_search_md([payload])
+        return res
+
+    if tool in _ZOTERO_METADATA_TOOLS:
+        if isinstance(payload, Mapping):
+            return _format_zotero_metadata_md(payload)
+        return res
+
+    if tool in _ZOTERO_FULLTEXT_TOOLS:
+        if isinstance(payload, Mapping):
+            for key in ("fulltext", "text", "content"):
+                if key in payload:
+                    return str(payload.get(key) or "")
+        return res
+
+    if tool in _ZOTERO_NOTES_TOOLS:
+        if isinstance(payload, list):
+            return _format_zotero_notes_md("", payload)
+        if isinstance(payload, Mapping) and "notes" in payload:
+            notes = payload.get("notes") or []
+            item_key = str(payload.get("item_key") or payload.get("key") or "").strip()
+            return _format_zotero_notes_md(item_key, list(notes) if isinstance(notes, list) else [])
+        return res
+
+    return res
+
+
+class _V1ZoteroMcpAdapter:
+    def __init__(self, inner: Any):
+        self._inner = inner
+
+    @property
+    def unauthorized_attempts(self) -> list[str]:
+        return self._inner.unauthorized_attempts
+
+    @property
+    def lost(self) -> str | None:
+        return self._inner.lost
+
+    def list_tools(self) -> list[dict[str, Any]]:
+        return self._inner.list_tools()
+
+    def close(self) -> None:
+        self._inner.close()
+
+    def call(self, tool: str, **args: Any) -> Any:
+        res = self._inner.call(tool, **args)
+        return _adapt_zotero_tool_response(tool, res)
 
 
 def _collect_v1_qa_refs(res: Any) -> tuple[list[int], list[int], list[int], list[str], list[str]]:
@@ -152,13 +338,15 @@ def main() -> int:
                     self.failures.append(f"ELN MCP unavailable: {exc.message[:300]}")
                 if self.with_zotero and zotero_cmd:
                     try:
-                        self.zotero_server = StdioMCP(
+                        raw_zotero = StdioMCP(
                             "zotero",
                             zotero_cmd,
                             self.log,
                             timeout=60.0,
+                            max_response_chars=600_000,
                             tool_allowlist=zotero_read_tools,
                         )
+                        self.zotero_server = _V1ZoteroMcpAdapter(raw_zotero)
                     except (MCPError, OSError) as exc:
                         self.failures.append(f"Zotero MCP unavailable: {str(exc)[:300]}")
                 if self.eln_server:

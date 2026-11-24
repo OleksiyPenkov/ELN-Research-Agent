@@ -24,6 +24,57 @@ _MD_BLOCK_SPLIT_RE = re.compile(r"(?:^|\n)##\s+\d+\.\s+")
 _MD_DOI_RE = re.compile(r"\b(10\.\d{4,9}/[^\s*|\]>]+)")
 _MD_YEAR_RE = re.compile(r"\b(19\d{2}|20\d{2})\b")
 _MD_TITLE_RE = re.compile(r"^#\s+(.+)$", re.MULTILINE)
+_NON_TABULAR_BINARY_EXTENSIONS = frozenset(
+    {
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".gif",
+        ".bmp",
+        ".tif",
+        ".tiff",
+        ".webp",
+        ".ico",
+        ".pdf",
+        ".zip",
+        ".rar",
+        ".7z",
+        ".tar",
+        ".gz",
+        ".pptx",
+        ".docx",
+        ".opju",
+        ".exe",
+        ".dll",
+    }
+)
+_UNSUPPORTED_FILE_ERR_TOKENS = (
+    "unsupported",
+    "not supported",
+    "not tabular",
+    "no plugin",
+    "no reader",
+    "cannot extract",
+    "rejected the input file",
+)
+
+
+def _file_extension(f_rec: Mapping[str, Any]) -> str:
+    raw_ext = str(f_rec.get("extension") or "").strip().lower()
+    if raw_ext and raw_ext != ".":
+        return raw_ext if raw_ext.startswith(".") else f".{raw_ext}"
+    for key in ("file_name", "filename", "full_name", "title"):
+        name = str(f_rec.get(key) or "").strip()
+        if name:
+            suffix = Path(name).suffix.lower()
+            if suffix:
+                return suffix
+    return ""
+
+
+def _is_unsupported_file_error(message: str) -> bool:
+    low = (message or "").lower()
+    return any(tok in low for tok in _UNSUPPORTED_FILE_ERR_TOKENS)
 
 
 def safe_fts5_tokens(query: str, max_tokens: int = 64) -> list[str]:
@@ -407,6 +458,17 @@ def _create_eln_schema(conn: sqlite3.Connection) -> None:
             term TEXT PRIMARY KEY,
             idf REAL NOT NULL
         );
+
+        CREATE TABLE value_types (
+            id INTEGER PRIMARY KEY,
+            symbol TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '',
+            units TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL DEFAULT '',
+            rec_type TEXT NOT NULL DEFAULT '',
+            raw_json TEXT NOT NULL
+        );
         """
     )
 
@@ -445,7 +507,7 @@ def export_eln_snapshot(
     project_ids: list[int],
     out_dir: Path,
     *,
-    max_file_extracts: int = 200,
+    max_file_extracts: int | None = None,
 ) -> Path:
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
@@ -485,6 +547,9 @@ def export_eln_snapshot(
                 row = dict(proj)
                 row["id"] = pid
                 projects_by_id[pid] = row
+
+        vt_res = _safe_call(mcp, available_tools, "list_value_types")
+        raw_value_types = _unwrap_list(vt_res, ("value_types", "items", "results"))
 
         extract_count = 0
         for pid in target_pids:
@@ -599,30 +664,58 @@ def export_eln_snapshot(
                         "data_json": None,
                         "raw": f_rec,
                     }
-                    if extract_count < max_file_extracts:
-                        extract_count += 1
-                        if not available_tools or "extract_file_key_values" in available_tools:
+                    ext = _file_extension(f_rec)
+                    if ext in _NON_TABULAR_BINARY_EXTENSIONS:
+                        f_entry["kv_error"] = f"Skipped non-tabular attachment ({ext})"
+                    elif max_file_extracts is None or extract_count < max_file_extracts:
+                        can_kv = not available_tools or "extract_file_key_values" in available_tools
+                        can_data = not available_tools or "extract_file_data" in available_tools
+                        if can_kv or can_data:
+                            extract_count += 1
+                        skip_file_data = False
+                        if can_kv:
                             try:
                                 raw_kv = mcp.call("extract_file_key_values", file_id=fid)
-                                if isinstance(raw_kv, Mapping):
-                                    kv_payload = dict(raw_kv)
-                                    kv_payload.setdefault("file_id", fid)
-                                    kv_payload.setdefault("item_id", iid)
-                                    kv_payload.setdefault("project_id", pid)
+                                if (
+                                    isinstance(raw_kv, Mapping)
+                                    and isinstance(raw_kv.get("error"), str)
+                                    and not any(
+                                        k in raw_kv
+                                        for k in ("key_values", "values", "entries", "rows", "items", "data", "kv")
+                                    )
+                                ):
+                                    err_msg = raw_kv["error"]
+                                    f_entry["kv_error"] = err_msg
+                                    if _is_unsupported_file_error(err_msg):
+                                        skip_file_data = True
                                 else:
-                                    kv_payload = {"file_id": fid, "item_id": iid, "project_id": pid, "key_values": raw_kv}
-                                f_entry["kv_raw_json"] = json.dumps(kv_payload, ensure_ascii=False)
-                                for norm_row in _normalize_file_kv(raw_kv, f_rec):
-                                    norm_row["file_id"] = fid
-                                    norm_row["item_id"] = iid
-                                    norm_row["project_id"] = pid
-                                    file_kv_rows.append(norm_row)
+                                    if isinstance(raw_kv, Mapping):
+                                        kv_payload = dict(raw_kv)
+                                        kv_payload.setdefault("file_id", fid)
+                                        kv_payload.setdefault("item_id", iid)
+                                        kv_payload.setdefault("project_id", pid)
+                                    else:
+                                        kv_payload = {"file_id": fid, "item_id": iid, "project_id": pid, "key_values": raw_kv}
+                                    f_entry["kv_raw_json"] = json.dumps(kv_payload, ensure_ascii=False)
+                                    for norm_row in _normalize_file_kv(raw_kv, f_rec):
+                                        norm_row["file_id"] = fid
+                                        norm_row["item_id"] = iid
+                                        norm_row["project_id"] = pid
+                                        file_kv_rows.append(norm_row)
                             except MCPError as exc:
                                 f_entry["kv_error"] = exc.message
-                        if not available_tools or "extract_file_data" in available_tools:
+                                if _is_unsupported_file_error(exc.message):
+                                    skip_file_data = True
+                        if not skip_file_data and can_data:
                             try:
                                 raw_data = mcp.call("extract_file_data", file_id=fid)
-                                if isinstance(raw_data, Mapping):
+                                if (
+                                    isinstance(raw_data, Mapping)
+                                    and isinstance(raw_data.get("error"), str)
+                                    and "data" not in raw_data
+                                ):
+                                    pass
+                                elif isinstance(raw_data, Mapping):
                                     data_payload = dict(raw_data)
                                     data_payload.setdefault("file_id", fid)
                                     data_payload.setdefault("item_id", iid)
@@ -1122,6 +1215,114 @@ def export_eln_snapshot(
             passage_inserts,
         )
 
+        value_type_rows: list[dict[str, Any]] = []
+        used_vt_ids: set[int] = set()
+        next_vt_id = 1
+        if raw_value_types:
+            for vt in raw_value_types:
+                vtid = _first_int(vt, "id", "value_type_id")
+                while vtid is None or vtid in used_vt_ids:
+                    vtid = next_vt_id
+                    next_vt_id += 1
+                used_vt_ids.add(vtid)
+                next_vt_id = max(next_vt_id, vtid + 1)
+                title = str(vt.get("title") or vt.get("value_type") or vt.get("name") or vt.get("symbol") or "").strip()
+                symbol = str(vt.get("symbol") or "").strip()
+                units = str(vt.get("units") or vt.get("unit") or "").strip()
+                category = "" if vt.get("category") is None else str(vt.get("category"))
+                description = str(vt.get("description") or "").strip()
+                rec_type = str(vt.get("rec_type") or "").strip()
+                raw_obj = dict(vt)
+                raw_obj["id"] = vtid
+                raw_obj.setdefault("title", title)
+                raw_obj.setdefault("symbol", symbol)
+                raw_obj.setdefault("units", units)
+                value_type_rows.append(
+                    {
+                        "id": vtid,
+                        "symbol": symbol,
+                        "title": title,
+                        "units": units,
+                        "category": category,
+                        "description": description,
+                        "rec_type": rec_type,
+                        "raw": raw_obj,
+                    }
+                )
+        else:
+            seen_vt_tuples: dict[tuple[str, str, str], dict[str, Any]] = {}
+            for iid in sorted(values_by_item):
+                for v in values_by_item[iid]:
+                    vtype = str(
+                        v.get("type_title")
+                        or v.get("value_type")
+                        or v.get("type_name")
+                        or v.get("key")
+                        or v.get("name")
+                        or ""
+                    ).strip()
+                    if not vtype:
+                        continue
+                    units = str(v.get("units") or v.get("unit") or "").strip()
+                    rec_type = str(v.get("rec_type") or "").strip()
+                    sig = (vtype, units, rec_type)
+                    if sig not in seen_vt_tuples:
+                        seen_vt_tuples[sig] = v
+            for (vtype, units, rec_type), sample_v in sorted(
+                seen_vt_tuples.items(),
+                key=lambda item: (item[0][0].lower(), item[0][1].lower(), item[0][2].lower()),
+            ):
+                cand_id = _first_int(sample_v, "type_id", "value_type_id")
+                if cand_id is not None and cand_id > 0 and cand_id not in used_vt_ids:
+                    vtid = cand_id
+                else:
+                    while next_vt_id in used_vt_ids:
+                        next_vt_id += 1
+                    vtid = next_vt_id
+                used_vt_ids.add(vtid)
+                next_vt_id = max(next_vt_id, vtid + 1)
+                symbol = str(sample_v.get("type_symbol") or sample_v.get("symbol") or "").strip()
+                raw_obj = {
+                    "id": vtid,
+                    "symbol": symbol,
+                    "title": vtype,
+                    "units": units,
+                    "category": "",
+                    "description": "",
+                    "rec_type": rec_type,
+                    "range_min": None,
+                    "range_max": None,
+                }
+                value_type_rows.append(
+                    {
+                        "id": vtid,
+                        "symbol": symbol,
+                        "title": vtype,
+                        "units": units,
+                        "category": "",
+                        "description": "",
+                        "rec_type": rec_type,
+                        "raw": raw_obj,
+                    }
+                )
+
+        conn.executemany(
+            "INSERT INTO value_types (id, symbol, title, units, category, description, rec_type, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    vt["id"],
+                    vt["symbol"],
+                    vt["title"],
+                    vt["units"],
+                    vt["category"],
+                    vt["description"],
+                    vt["rec_type"],
+                    json.dumps(vt["raw"], ensure_ascii=False),
+                )
+                for vt in value_type_rows
+            ],
+        )
+
         conn.commit()
         conn.execute("PRAGMA journal_mode=DELETE;")
         conn.execute("VACUUM;")
@@ -1146,6 +1347,7 @@ def export_eln_snapshot(
             "file_kv": len(file_kv_rows),
             "series": len(series_by_id),
             "hypotheses": len(hypotheses_by_id),
+            "value_types": len(value_type_rows),
         },
         "exported_at": datetime.now(UTC).isoformat(),
     }
@@ -1311,6 +1513,7 @@ def export_zotero_snapshot(
         allowed_writes=set(),
         tool_allowlist=set(ZOTERO_READ_TOOLS),
         timeout=60.0,
+        max_response_chars=600_000,
     ) as mcp:
         try:
             available = {t["name"] for t in mcp.list_tools() if "name" in t}

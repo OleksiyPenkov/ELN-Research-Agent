@@ -134,7 +134,10 @@ def test_omp_cli_llm_parses_json_events_usage_and_react_tools(tmp_path: Path):
     assert usage_multi.estimated_cost_usd == pytest.approx((150 * 2.0 + 30 * 6.0) / 1_000_000.0)
 
     calls = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
-    assert "--system-prompt" not in calls[1]["argv"]
+    assert "--system-prompt" in calls[1]["argv"]
+    override_sp = calls[1]["argv"][calls[1]["argv"].index("--system-prompt") + 1]
+    assert "attached prompt file" in override_sp
+    assert len(override_sp) < 500
     assert long_sys in calls[1]["prompt_text"]
     assert "ping_multi_usage" in calls[1]["prompt_text"]
 
@@ -392,3 +395,116 @@ def test_config_and_cli_load_omp_provider(monkeypatch: pytest.MonkeyPatch, tmp_p
     assert llm.cost_per_1m_in == 0.25
     assert llm.cost_per_1m_out == 0.75
     assert llm._command_prefix() == [str(spaced_exe)]
+
+
+def test_omp_cli_llm_devnull_stdin_thinking_only_error_which_and_b2_final_unwrap(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    from eln_agent_v2.evaluation.arms import _run_b2_tool_loop, run_qa_arm
+    from eln_agent_v2.gateway.holdout import HoldoutSpec
+
+    stdin_shim = tmp_path / "stdin_omp.py"
+    stdin_shim.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "data = sys.stdin.read()",
+                "ev = {'type': 'message_end', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': json.dumps({'stdin_len': len(data)})}], 'usage': {'input': 5, 'output': 5}}}",
+                "sys.stdout.write(json.dumps(ev) + '\\n')",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    stdin_llm = OmpCliLLM(
+        model_id="deepseek/deepseek-flash",
+        omp_bin=[sys.executable, str(stdin_shim)],
+        timeout=5.0,
+    )
+    out, _ = stdin_llm.complete_json("ping", {"type": "object"})
+    assert out == {"stdin_len": 0}
+
+    thinking_only_shim = tmp_path / "thinking_only_omp.py"
+    thinking_only_shim.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "ev = {'type': 'message_end', 'message': {'role': 'assistant', 'content': [{'type': 'thinking', 'thinking': 'reasoning only'}], 'usage': {'input': 20, 'output': 10}}}",
+                "sys.stdout.write(json.dumps(ev) + '\\n')",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    thinking_llm = OmpCliLLM(
+        model_id="deepseek/deepseek-flash",
+        omp_bin=[sys.executable, str(thinking_only_shim)],
+    )
+    with pytest.raises(RuntimeError, match="empty assistant text"):
+        thinking_llm.complete_tools(
+            [{"role": "user", "content": "ping"}],
+            tools=[{"name": "list_items", "description": "List", "input_schema": {"type": "object"}}],
+        )
+
+    fake_bin = tmp_path / "fake_omp_bin.exe"
+    fake_bin.write_text("", encoding="utf-8")
+    monkeypatch.setattr("shutil.which", lambda name: str(fake_bin) if name == "omp" else None)
+    assert OmpCliLLM(model_id="m", omp_bin="omp")._command_prefix() == [str(fake_bin)]
+
+    log_path = tmp_path / "b2_calls.jsonl"
+    shim = _write_fake_omp_shim(tmp_path, log_path)
+    b2_llm = OmpCliLLM(model_id="deepseek/deepseek-flash", omp_bin=[sys.executable, str(shim)])
+
+    class _StubMCP:
+        def list_tools(self):
+            return [{"name": "list_items", "description": "List", "inputSchema": {"type": "object"}}]
+
+        def call(self, tool: str, **args):
+            return {"items": []}
+
+    final_text, final_json, _, _, _, _, _, _ = _run_b2_tool_loop(
+        user_prompt="ping_react_final",
+        system_prompt="Be concise.",
+        eln_mcp=_StubMCP(),
+        zotero_mcp=None,
+        llm=b2_llm,
+        seed=1,
+    )
+    assert final_text == "Done inspecting."
+    assert final_json == {"final": "Done inspecting."}
+
+    fake_eln = tmp_path / "fake_eln_b2.py"
+    fake_eln.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "TOOLS = [{'name': n, 'description': n, 'inputSchema': {'type': 'object'}} for n in ('list_projects','list_folders','list_items','get_item')]",
+                "for raw in sys.stdin:",
+                "  line = raw.strip()",
+                "  if not line: continue",
+                "  msg = json.loads(line)",
+                "  m = msg.get('method')",
+                "  if m == 'notifications/initialized': continue",
+                "  rid = msg.get('id')",
+                "  if m == 'initialize': out = {'jsonrpc': '2.0', 'id': rid, 'result': {'protocolVersion': '2024-11-05', 'serverInfo': {'name': 'fake', 'version': '1'}, 'capabilities': {'tools': {}}}}",
+                "  elif m == 'tools/list': out = {'jsonrpc': '2.0', 'id': rid, 'result': {'tools': TOOLS}}",
+                "  elif m == 'tools/call':",
+                "    name = msg['params']['name']",
+                "    payload = {'projects': [{'id': 1, 'title': 'P1'}]} if name == 'list_projects' else ({'folders': []} if name == 'list_folders' else ({'items': [{'id': 1001, 'project_id': 1, 'title': 'M-101'}]} if name == 'list_items' else {'id': 1001, 'project_id': 1, 'title': 'M-101'}))",
+                "    out = {'jsonrpc': '2.0', 'id': rid, 'result': {'content': [{'type': 'text', 'text': json.dumps(payload)}]}}",
+                "  else: out = {'jsonrpc': '2.0', 'id': rid, 'error': {'code': -32601, 'message': 'unknown'}}",
+                "  sys.stdout.write(json.dumps(out) + '\\n')",
+                "  sys.stdout.flush()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    qa_res = run_qa_arm(
+        arm="B2_tool_llm",
+        question={"id": "Q1", "project_id": 1, "question": "ping_react_final"},
+        holdout=HoldoutSpec(allowed_projects=frozenset({1})),
+        upstream_cmd=[sys.executable, "-u", str(fake_eln)],
+        zotero_cmd=[],
+        llm=b2_llm,
+        seed=1,
+    )
+    assert qa_res["answer_md"] == "Done inspecting."

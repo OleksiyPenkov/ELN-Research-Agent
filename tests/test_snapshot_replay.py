@@ -457,6 +457,7 @@ def test_track_b_snapshot_replay_handles_dynamic_queries_and_masks_leaks(tmp_pat
             "file_kv",
             "series",
             "hypotheses",
+            "value_types",
             "items_fts",
             "passages",
         }.issubset(tables)
@@ -476,6 +477,7 @@ def test_track_b_snapshot_replay_handles_dynamic_queries_and_masks_leaks(tmp_pat
         "file_kv": 4,
         "series": 2,
         "hypotheses": 2,
+        "value_types": 2,
     }
     assert isinstance(manifest["exported_at"], str) and manifest["exported_at"]
 
@@ -517,6 +519,7 @@ def test_track_b_snapshot_replay_handles_dynamic_queries_and_masks_leaks(tmp_pat
             "get_hypothesis",
             "find_hypotheses_for_item",
             "get_project_stats",
+            "list_value_types",
         }.issubset(tool_names)
 
         for write_tool in ("create_item", "update_item", "delete_file"):
@@ -632,6 +635,11 @@ def test_track_b_snapshot_replay_handles_dynamic_queries_and_masks_leaks(tmp_pat
         with pytest.raises(MCPError):
             masked.call("extract_file_key_values", file_id=504)
 
+        vt_res = masked.call("list_value_types")
+        vt_titles = {(vt["title"], vt["units"], vt.get("rec_type", "")) for vt in vt_res["value_types"]}
+        assert ("Period", "Å", "TEST_RESULT") in vt_titles
+        assert ("Anneal Temperature", "C", "EXP_CONDITION") in vt_titles
+
     zot_replay_cmd = [
         sys.executable,
         "-u",
@@ -726,3 +734,367 @@ def test_replay_fts5_sanitization_gateway_harvest_and_max_file_extracts(tmp_path
         assert len(harvested.values_by_item[691]) == 2
         assert [s["id"] for s in harvested.series] == [1]
         assert [h["id"] for h in harvested.hypotheses] == [101]
+
+
+def test_export_unlimited_tabular_files_skips_binary_and_unsupported_fallthrough(tmp_path: Path):
+    call_log_path = tmp_path / "extract_calls.jsonl"
+    script = tmp_path / "bulk_upstream_eln.py"
+
+    projects = [
+        {"id": 1, "title": "Proj 1", "item_count": 2},
+        {"id": 2, "title": "Proj 2", "item_count": 1},
+    ]
+    items = {
+        10: {
+            "id": 10,
+            "project_id": 1,
+            "item_type": "Specimen",
+            "title": "Item 10",
+            "created_at": "2026-04-01T00:00:00Z",
+        },
+        11: {
+            "id": 11,
+            "project_id": 1,
+            "item_type": "Specimen",
+            "title": "Item 11",
+            "created_at": "2026-04-02T00:00:00Z",
+        },
+        20: {
+            "id": 20,
+            "project_id": 2,
+            "item_type": "Specimen",
+            "title": "Item 20",
+            "created_at": "2026-04-03T00:00:00Z",
+        },
+    }
+    files_by_item: dict[int, list[dict[str, object]]] = {
+        10: [
+            {"id": 1001, "item_id": 10, "title": "preview.png", "extension": ".png"},
+            {"id": 1002, "item_id": 10, "title": "report.pdf", "extension": ".pdf"},
+            {"id": 1003, "item_id": 10, "title": "origin.opju", "extension": ".opju"},
+            {"id": 1004, "item_id": 10, "title": "unknown.xyz", "extension": ".xyz"},
+        ],
+        11: [],
+        20: [],
+    }
+    for idx in range(110):
+        fid = 2000 + idx
+        files_by_item[11].append({"id": fid, "item_id": 11, "title": f"run_{idx}.csv", "extension": ".csv"})
+    for idx in range(105):
+        fid = 3000 + idx
+        files_by_item[20].append({"id": fid, "item_id": 20, "title": f"p2_{idx}.csv", "extension": ".csv"})
+
+    script.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "from pathlib import Path",
+                f"CALL_LOG = Path({str(call_log_path)!r})",
+                f"PROJECTS = {projects!r}",
+                f"ITEMS = {items!r}",
+                f"FILES = {files_by_item!r}",
+                "VALUE_TYPES = [{'id': 7, 'symbol': 'H', 'title': 'Hardness', 'units': 'GPa', 'category': 1, 'description': '', 'range_min': 0.0, 'range_max': 100.0}]",
+                "TOOLS = ['list_projects', 'list_folders', 'list_items', 'get_item', 'query_values', 'get_values', 'list_files', 'extract_file_key_values', 'extract_file_data', 'list_value_types']",
+                "for raw in sys.stdin:",
+                "  line = raw.strip()",
+                "  if not line: continue",
+                "  msg = json.loads(line)",
+                "  m = msg.get('method')",
+                "  if m == 'notifications/initialized': continue",
+                "  rid = msg.get('id')",
+                "  if m == 'initialize': res = {'protocolVersion': '2024-11-05', 'serverInfo': {'name': 'bulk', 'version': '1'}, 'capabilities': {}}",
+                "  elif m == 'tools/list': res = {'tools': [{'name': t, 'description': t, 'inputSchema': {'type': 'object'}} for t in TOOLS]}",
+                "  elif m == 'tools/call':",
+                "    name = msg['params']['name']",
+                "    args = msg['params'].get('arguments') or {}",
+                "    if name == 'list_projects': res = {'content': [{'type': 'text', 'text': json.dumps({'projects': PROJECTS})}]}",
+                "    elif name == 'list_folders': res = {'content': [{'type': 'text', 'text': json.dumps({'folders': []})}]}",
+                "    elif name == 'list_items':",
+                "      pid = int(args['project_id'])",
+                "      res = {'content': [{'type': 'text', 'text': json.dumps({'items': [v for v in ITEMS.values() if v['project_id'] == pid]})}]}",
+                "    elif name == 'get_item': res = {'content': [{'type': 'text', 'text': json.dumps(ITEMS[int(args['item_id'])])}]}",
+                "    elif name in ('query_values', 'get_values'): res = {'content': [{'type': 'text', 'text': json.dumps({'values': []})}]}",
+                "    elif name == 'list_value_types': res = {'content': [{'type': 'text', 'text': json.dumps({'value_types': VALUE_TYPES})}]}",
+                "    elif name == 'list_files': res = {'content': [{'type': 'text', 'text': json.dumps({'files': FILES.get(int(args['item_id']), [])})}]}",
+                "    elif name == 'extract_file_key_values':",
+                "      fid = int(args['file_id'])",
+                "      with CALL_LOG.open('a', encoding='utf-8') as f: f.write(json.dumps({'tool': name, 'file_id': fid}) + '\\n')",
+                "      if fid == 1004:",
+                "        res = {'isError': True, 'content': [{'type': 'text', 'text': 'Unsupported format .xyz'}]}",
+                "      else:",
+                "        res = {'content': [{'type': 'text', 'text': json.dumps({'file_id': fid, 'key_values': [{'key': 'col', 'value': fid}]})}]}",
+                "    elif name == 'extract_file_data':",
+                "      fid = int(args['file_id'])",
+                "      with CALL_LOG.open('a', encoding='utf-8') as f: f.write(json.dumps({'tool': name, 'file_id': fid}) + '\\n')",
+                "      res = {'content': [{'type': 'text', 'text': json.dumps({'file_id': fid, 'data': {'rows': [[fid]]}})}]}",
+                "    else: res = {'content': [{'type': 'text', 'text': '{}'}]}",
+                "  else: res = {}",
+                "  sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': res}) + '\\n')",
+                "  sys.stdout.flush()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    cmd = [sys.executable, "-u", str(script)]
+
+    snap_all = tmp_path / "snap_all"
+    db_all = export_eln_snapshot(cmd, [1, 2], snap_all)
+    manifest_all = json.loads((snap_all / "snapshot_manifest.json").read_text(encoding="utf-8"))
+    assert manifest_all["counts"]["file_kv"] == 215
+    assert manifest_all["counts"]["value_types"] == 1
+
+    logged = [json.loads(line) for line in call_log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    called_fids = {(entry["tool"], entry["file_id"]) for entry in logged}
+    for bin_fid in (1001, 1002, 1003):
+        assert ("extract_file_key_values", bin_fid) not in called_fids
+        assert ("extract_file_data", bin_fid) not in called_fids
+    assert ("extract_file_key_values", 1004) in called_fids
+    assert ("extract_file_data", 1004) not in called_fids
+
+    replay_cmd = [sys.executable, "-u", "-m", "eln_agent_v2.snapshot.replay_mcp", "--snapshot-db", str(db_all)]
+    holdout_path = tmp_path / "h_bulk.json"
+    holdout_path.write_text(HoldoutSpec(allowed_projects=frozenset({1, 2})).to_json(), encoding="utf-8")
+    masked_cmd = [
+        sys.executable,
+        "-u",
+        "-m",
+        "eln_agent_v2.gateway.masked_mcp_proxy",
+        "--holdout-json",
+        str(holdout_path),
+        "--",
+        *replay_cmd,
+    ]
+    with StdioMCP("bulk-masked", masked_cmd, CallLog(), env=_subproc_env()) as masked:
+        vts = masked.call("list_value_types")["value_types"]
+        assert vts == [
+            {
+                "id": 7,
+                "symbol": "H",
+                "title": "Hardness",
+                "units": "GPa",
+                "category": 1,
+                "description": "",
+                "range_min": 0.0,
+                "range_max": 100.0,
+            }
+        ]
+
+    cap_script = tmp_path / "cap_upstream_eln.py"
+    cap_log = tmp_path / "cap_calls.jsonl"
+    cap_files = {
+        10: [
+            {"id": 1001, "item_id": 10, "title": "preview.png", "extension": ".png"},
+            {"id": 2000, "item_id": 10, "title": "first.csv", "extension": ".csv"},
+            {"id": 2001, "item_id": 10, "title": "second.csv", "extension": ".csv"},
+        ]
+    }
+    cap_script.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "from pathlib import Path",
+                f"CALL_LOG = Path({str(cap_log)!r})",
+                f"FILES = {cap_files!r}",
+                "TOOLS = ['list_projects', 'list_folders', 'list_items', 'get_item', 'query_values', 'get_values', 'list_files', 'extract_file_key_values', 'extract_file_data', 'list_value_types']",
+                "for raw in sys.stdin:",
+                "  line = raw.strip()",
+                "  if not line: continue",
+                "  msg = json.loads(line)",
+                "  m = msg.get('method')",
+                "  if m == 'notifications/initialized': continue",
+                "  rid = msg.get('id')",
+                "  if m == 'initialize': res = {'protocolVersion': '2024-11-05', 'serverInfo': {'name': 'cap', 'version': '1'}, 'capabilities': {}}",
+                "  elif m == 'tools/list': res = {'tools': [{'name': t, 'description': t, 'inputSchema': {'type': 'object'}} for t in TOOLS]}",
+                "  elif m == 'tools/call':",
+                "    name = msg['params']['name']",
+                "    args = msg['params'].get('arguments') or {}",
+                "    if name == 'list_projects': res = {'content': [{'type': 'text', 'text': json.dumps({'projects': [{'id': 1, 'title': 'P1'}]})}]}" ,
+                "    elif name == 'list_folders': res = {'content': [{'type': 'text', 'text': json.dumps({'folders': []})}]}",
+                "    elif name == 'list_items': res = {'content': [{'type': 'text', 'text': json.dumps({'items': [{'id': 10, 'project_id': 1, 'title': 'Item 10'}]})}]}",
+                "    elif name == 'get_item': res = {'content': [{'type': 'text', 'text': json.dumps({'id': 10, 'project_id': 1, 'title': 'Item 10'})}]}",
+                "    elif name == 'list_value_types': res = {'isError': True, 'content': [{'type': 'text', 'text': 'value_types unavailable'}]}",
+                "    elif name in ('query_values', 'get_values'): res = {'content': [{'type': 'text', 'text': json.dumps({'values': [{'id': 1, 'item_id': 10, 'project_id': 1, 'value_type': 'Period', 'rec_type': 'TEST_RESULT', 'value': 68.4, 'units': 'Å'}]})}]}",
+                "    elif name == 'list_files': res = {'content': [{'type': 'text', 'text': json.dumps({'files': FILES.get(int(args['item_id']), [])})}]}",
+                "    elif name in ('extract_file_key_values', 'extract_file_data'):",
+                "      fid = int(args['file_id'])",
+                "      with CALL_LOG.open('a', encoding='utf-8') as f: f.write(json.dumps({'tool': name, 'file_id': fid}) + '\\n')",
+                "      res = {'content': [{'type': 'text', 'text': json.dumps({'file_id': fid, 'key_values': [{'key': 'k', 'value': fid}]})}]}",
+                "    else: res = {'content': [{'type': 'text', 'text': '{}'}]}",
+                "  else: res = {}",
+                "  sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': res}) + '\\n')",
+                "  sys.stdout.flush()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    snap_cap = tmp_path / "snap_cap_png_first"
+    export_eln_snapshot([sys.executable, "-u", str(cap_script)], [1], snap_cap, max_file_extracts=1)
+    cap_manifest = json.loads((snap_cap / "snapshot_manifest.json").read_text(encoding="utf-8"))
+    assert cap_manifest["counts"]["file_kv"] == 1
+    assert cap_manifest["counts"]["value_types"] == 1
+    cap_logged = [json.loads(line) for line in cap_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert {entry["file_id"] for entry in cap_logged} == {2000}
+
+
+def test_replay_get_item_created_date_item_type_filters_hypothesis_cycle_and_zotero_nulls(tmp_path: Path):
+    from eln_agent_v2.snapshot.replay_mcp import ElnReplayServer
+    from eln_agent_v2.snapshot.zotero_snapshot_mcp import ZoteroSnapshotServer
+
+    script = tmp_path / "edge_eln.py"
+    items = [
+        {
+            "id": 101,
+            "project_id": 1,
+            "item_type": "Wiki",
+            "title": "Mo/Si Analysis Wiki Summary",
+            "description": "Mo/Si roughness summary",
+            "created_at": "2026-04-01T00:00:00Z",
+        },
+        {
+            "id": 102,
+            "project_id": 1,
+            "item_type": "Wiki",
+            "title": "Mo/Si Wiki Note Two",
+            "description": "Mo/Si roughness notes",
+            "created_at": "2026-04-02T00:00:00Z",
+        },
+        {
+            "id": 103,
+            "project_id": 1,
+            "item_type": "Specimen",
+            "title": "Mo/Si Specimen M1",
+            "description": "Mo/Si roughness specimen",
+            "created_at": "2026-04-03T00:00:00Z",
+        },
+    ]
+    hyps = [
+        {"id": 1, "project_id": 1, "parent_id": 2, "title": "H1", "statement": "S1", "item_ids": [103]},
+        {"id": 2, "project_id": 1, "parent_id": 1, "title": "H2", "statement": "S2", "item_ids": [103]},
+        {"id": 3, "project_id": 1, "parent_id": 3, "title": "H3", "statement": "S3", "item_ids": [103]},
+    ]
+    script.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                f"ITEMS = {items!r}",
+                f"HYPS = {hyps!r}",
+                "TOOLS = ['list_projects', 'list_folders', 'list_items', 'get_item', 'query_values', 'get_values', 'list_files', 'list_series', 'list_hypotheses', 'get_hypothesis']",
+                "for raw in sys.stdin:",
+                "  line = raw.strip()",
+                "  if not line: continue",
+                "  msg = json.loads(line)",
+                "  m = msg.get('method')",
+                "  if m == 'notifications/initialized': continue",
+                "  rid = msg.get('id')",
+                "  if m == 'initialize': res = {'protocolVersion': '2024-11-05', 'serverInfo': {'name': 'edge', 'version': '1'}, 'capabilities': {}}",
+                "  elif m == 'tools/list': res = {'tools': [{'name': t, 'description': t, 'inputSchema': {'type': 'object'}} for t in TOOLS]}",
+                "  elif m == 'tools/call':",
+                "    name = msg['params']['name']",
+                "    args = msg['params'].get('arguments') or {}",
+                "    if name == 'list_projects': res = {'content': [{'type': 'text', 'text': json.dumps({'projects': [{'id': 1, 'title': 'P1'}]})}]}" ,
+                "    elif name == 'list_folders': res = {'content': [{'type': 'text', 'text': json.dumps({'folders': []})}]}",
+                "    elif name == 'list_items': res = {'content': [{'type': 'text', 'text': json.dumps({'items': ITEMS})}]}",
+                "    elif name == 'get_item': res = {'content': [{'type': 'text', 'text': json.dumps(next(i for i in ITEMS if i['id'] == int(args['item_id'])))}]}",
+                "    elif name == 'list_hypotheses': res = {'content': [{'type': 'text', 'text': json.dumps({'hypotheses': HYPS})}]}",
+                "    elif name == 'get_hypothesis': res = {'content': [{'type': 'text', 'text': json.dumps(next(h for h in HYPS if h['id'] == int(args['hypothesis_id'])))}]}",
+                "    elif name in ('query_values', 'get_values', 'list_files', 'list_series'): res = {'content': [{'type': 'text', 'text': json.dumps({'results': []})}]}",
+                "    else: res = {'content': [{'type': 'text', 'text': '{}'}]}",
+                "  else: res = {}",
+                "  sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': res}) + '\\n')",
+                "  sys.stdout.flush()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    snap_dir = tmp_path / "edge_snap"
+    db_path = export_eln_snapshot([sys.executable, "-u", str(script)], [1], snap_dir)
+    srv = ElnReplayServer(db_path)
+    try:
+        it = srv._get_item({"item_id": 103})
+        assert it["created_date"] == "2026-04-03T00:00:00Z"
+
+        sem_filtered = srv._search_semantic({"query": "Mo/Si roughness", "project_id": 1, "top_k": 1, "item_types": ["Specimen"]})
+        assert [g["item_id"] for g in sem_filtered["groups"]] == [103]
+
+        sem_excl = srv._search_semantic({"query": "Mo/Si roughness", "project_id": 1, "top_k": 1, "exclude_item_types": ["Wiki"]})
+        assert [g["item_id"] for g in sem_excl["groups"]] == [103]
+
+        kw_filtered = srv._search({"query": "Mo/Si roughness", "project_id": 1, "limit": 1, "item_types": ["Specimen"]})
+        assert [r["item_id"] for r in kw_filtered["results"]] == [103]
+
+        kw_excl = srv._search({"query": "Mo/Si roughness", "project_id": 1, "limit": 1, "exclude_item_types": ["Wiki"]})
+        assert [r["item_id"] for r in kw_excl["results"]] == [103]
+
+        tree_cycle = srv._get_hypothesis_tree({"project_id": 1, "root_id": 1})
+        assert tree_cycle["id"] == 1
+        assert [c["id"] for c in tree_cycle["children"]] == [2]
+        assert tree_cycle["children"][0]["children"] == []
+
+        tree_self = srv._get_hypothesis_tree({"project_id": 1, "root_id": 3})
+        assert tree_self["id"] == 3
+        assert tree_self["children"] == []
+    finally:
+        srv.close()
+
+    zot_null_catalog = tmp_path / "zot_null.json"
+    zot_null_catalog.write_text(
+        json.dumps(
+            {
+                "items": [
+                    {
+                        "key": "NULL1",
+                        "title": None,
+                        "authors": None,
+                        "year": None,
+                        "venue": None,
+                        "doi": None,
+                        "tags": None,
+                        "abstract": None,
+                        "fulltext": None,
+                        "notes": None,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    zsrv = ZoteroSnapshotServer(zot_null_catalog)
+    assert zsrv.get_fulltext("NULL1")["fulltext"] == ""
+    assert zsrv.get_notes("NULL1")["notes"] == []
+    assert zsrv.get_metadata("NULL1")["tags"] == []
+
+    big_text = "A" * 450_000
+    big_zot_script = tmp_path / "big_zot.py"
+    big_zot_script.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                f"BIG = {big_text!r}",
+                "TOOLS = ['zotero_search_items', 'zotero_get_item_metadata', 'zotero_get_item_fulltext', 'zotero_get_notes']",
+                "for raw in sys.stdin:",
+                "  line = raw.strip()",
+                "  if not line: continue",
+                "  msg = json.loads(line)",
+                "  m = msg.get('method')",
+                "  if m == 'notifications/initialized': continue",
+                "  rid = msg.get('id')",
+                "  if m == 'initialize': res = {'protocolVersion': '2024-11-05', 'serverInfo': {'name': 'big-zot', 'version': '1'}, 'capabilities': {}}",
+                "  elif m == 'tools/list': res = {'tools': [{'name': t, 'description': t, 'inputSchema': {'type': 'object'}} for t in TOOLS]}",
+                "  elif m == 'tools/call':",
+                "    name = msg['params']['name']",
+                "    if name == 'zotero_search_items': payload = {'items': [{'key': 'BIG1', 'title': 'Large PDF'}]}",
+                "    elif name == 'zotero_get_item_metadata': payload = {'key': 'BIG1', 'title': 'Large PDF'}",
+                "    elif name == 'zotero_get_notes': payload = {'key': 'BIG1', 'notes': []}",
+                "    else: payload = {'key': 'BIG1', 'fulltext': BIG}",
+                "    res = {'content': [{'type': 'text', 'text': json.dumps(payload)}]}",
+                "  else: res = {}",
+                "  sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': res}) + '\\n')",
+                "  sys.stdout.flush()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    big_snap = export_zotero_snapshot([sys.executable, "-u", str(big_zot_script)], item_keys=["BIG1"], out_dir=tmp_path / "big_zot_out")
+    big_data = json.loads(big_snap.read_text(encoding="utf-8"))
+    assert len(big_data["items"][0]["fulltext"]) == 450_000

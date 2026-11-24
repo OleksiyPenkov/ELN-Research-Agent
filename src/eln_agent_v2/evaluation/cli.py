@@ -165,7 +165,7 @@ def _cmd_run_campaign(args: argparse.Namespace) -> int:
         out_dir=Path(args.out_dir),
         max_retries=int(args.max_retries),
         backoff_seconds=float(args.backoff_seconds),
-        enable_stage2_parser=not bool(args.disable_stage2_parser),
+        enable_stage2_parser=False if args.disable_stage2_parser else cfg.enable_stage2_parser,
     )
     summary = run_campaign(
         config=campaign_cfg,
@@ -175,7 +175,7 @@ def _cmd_run_campaign(args: argparse.Namespace) -> int:
         llm=llm,
     )
     print(json.dumps(summary, indent=2, ensure_ascii=False))
-    return 0
+    return 1 if int(summary.get("failed_trials") or 0) > 0 else 0
 
 
 def _summarize_scored_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:

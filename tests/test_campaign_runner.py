@@ -643,3 +643,187 @@ def test_campaign_runner_default_arm_dispatch_and_validation(tmp_path: Path, mon
             llm=ScriptedLLM([]),
         )
 
+
+def test_campaign_in_memory_holdout_empty_id_env_stage2_and_cli_failure_exit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from eln_agent_v2.config import load_config
+    from eln_agent_v2.evaluation.metrics import score_qa_run
+
+    holdout_obj = HoldoutSpec(allowed_projects=frozenset({1}), excluded_item_ids=frozenset({1017}))
+    qa_items = [
+        {
+            "id": "",
+            "question_id": "Q-EMPTY-ID",
+            "project_id": 1,
+            "question": "Check period.",
+            "expected_item_ids": [1001],
+            "expected_numbers": [68.4],
+            "holdout": holdout_obj,
+        }
+    ]
+    seen_q_ids: list[str] = []
+
+    def qa_runner(*, arm: str, question: dict[str, Any], seed: int, **_: Any) -> dict[str, Any]:
+        seen_q_ids.append(str(question.get("id") or ""))
+        return {
+            "arm": arm,
+            "question_id": str(question["id"]),
+            "answer_md": "Period 68.4 A [eln:item/1001] and leaked [eln:item/1017].",
+            "retrieved_item_ids": [1001, 1017],
+            "cited_item_ids": [1001, 1017],
+            "known_refs": ["[eln:item/1001]", "[eln:item/1017]"],
+            "usage": [{"estimated_cost_usd": 0.01, "seconds": 0.1}],
+            "elapsed_seconds": 0.1,
+            "seed": seed,
+        }
+
+    direct_scored = score_qa_run(
+        {
+            "answer_md": "Leaked [eln:item/1017].",
+            "retrieved_item_ids": [1017],
+            "cited_item_ids": [1017],
+            "known_refs": ["[eln:item/1017]"],
+        },
+        qa_items[0],
+    )
+    assert direct_scored["leakage_violations"] == 1
+
+    out_dir = tmp_path / "holdout_empty_id"
+    cfg = CampaignConfig(
+        campaign_id="camp-inmem",
+        mode="qa",
+        model_label="m",
+        arms=("V2_guarded",),
+        seeds=(1,),
+        out_dir=out_dir,
+    )
+    summary1 = run_campaign(
+        config=cfg,
+        items=qa_items,
+        upstream_cmd=["mock"],
+        zotero_cmd=[],
+        llm=ScriptedLLM([]),
+        runner_fn=qa_runner,
+    )
+    assert seen_q_ids == ["Q-EMPTY-ID"]
+    assert summary1["total_leakage_violations"] == 1
+    assert summary1["skipped_resumed"] == 0
+
+    summary2 = run_campaign(
+        config=cfg,
+        items=qa_items,
+        upstream_cmd=["mock"],
+        zotero_cmd=[],
+        llm=ScriptedLLM([]),
+        runner_fn=qa_runner,
+    )
+    assert seen_q_ids == ["Q-EMPTY-ID"]
+    assert summary2["skipped_resumed"] == 1
+
+    disc_items = [
+        {
+            "id": "   ",
+            "target_id": "D-EMPTY-ID",
+            "project_id": 1,
+            "target_prompt": "Test",
+            "holdout": holdout_obj,
+        }
+    ]
+    seen_d_ids: list[str] = []
+
+    def disc_runner(*, arm: str, target: dict[str, Any], seed: int, **_: Any) -> dict[str, Any]:
+        seen_d_ids.append(str(target.get("id") or ""))
+        return {
+            "arm": arm,
+            "target_id": str(target["id"]),
+            "project_id": 1,
+            "proposals": [],
+            "rejected_proposals": [],
+            "report_md": "",
+            "retrieved_item_ids": [],
+            "leakage_violations": 0,
+            "usage": [],
+            "elapsed_seconds": 0.1,
+            "seed": seed,
+        }
+
+    disc_cfg = CampaignConfig(
+        campaign_id="camp-disc-empty",
+        mode="discovery",
+        model_label="m",
+        arms=("V2_guarded",),
+        seeds=(1,),
+        out_dir=tmp_path / "disc_empty_id",
+    )
+    run_campaign(
+        config=disc_cfg,
+        items=disc_items,
+        upstream_cmd=["mock"],
+        zotero_cmd=[],
+        llm=ScriptedLLM([]),
+        runner_fn=disc_runner,
+    )
+    assert seen_d_ids == ["D-EMPTY-ID"]
+    run_campaign(
+        config=disc_cfg,
+        items=disc_items,
+        upstream_cmd=["mock"],
+        zotero_cmd=[],
+        llm=ScriptedLLM([]),
+        runner_fn=disc_runner,
+    )
+    assert seen_d_ids == ["D-EMPTY-ID"]
+
+    assert load_config({}).enable_stage2_parser is True
+    assert load_config({"ELN_AGENT_STAGE2_PARSER": "0"}).enable_stage2_parser is False
+
+    suite_path = tmp_path / "cli_suite.json"
+    suite_path.write_text(json.dumps(_sample_qa_items()[:1]), encoding="utf-8")
+    monkeypatch.setenv("ELN_AGENT_STAGE2_PARSER", "0")
+    monkeypatch.setattr(cli, "_build_llm_from_config", lambda: ScriptedLLM([]))
+    captured_cfgs: list[CampaignConfig] = []
+
+    def fake_run_camp_fail(
+        config: CampaignConfig,
+        items: list[dict[str, Any]],
+        upstream_cmd: list[str],
+        zotero_cmd: list[str],
+        llm: Any,
+        **_: Any,
+    ) -> dict[str, Any]:
+        captured_cfgs.append(config)
+        return {
+            "campaign_id": config.campaign_id,
+            "mode": config.mode,
+            "model_label": config.model_label,
+            "enable_stage2_parser": config.enable_stage2_parser,
+            "expected_trials": 1,
+            "completed_trials": 0,
+            "failed_trials": 1,
+        }
+
+    monkeypatch.setattr(cli, "run_campaign", fake_run_camp_fail)
+    rc_fail = cli.main(
+        [
+            "run-campaign",
+            "--campaign-id",
+            "camp-fail-env",
+            "--mode",
+            "qa",
+            "--suite",
+            str(suite_path),
+            "--upstream-cmd",
+            "mock-eln",
+            "--arms",
+            "V2_guarded",
+            "--seeds",
+            "1",
+            "--out-dir",
+            str(tmp_path / "cli_fail"),
+        ]
+    )
+    assert rc_fail == 1
+    assert captured_cfgs[0].enable_stage2_parser is False
+

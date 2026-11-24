@@ -236,11 +236,12 @@ def score_qa_run(run_result: Mapping[str, Any], answer_key_entry: Mapping[str, A
             hallucinated_refs.add(f"zotero:{zk}")
 
     raw_holdout = answer_key_entry.get("holdout")
-    holdout = (
-        HoldoutSpec.from_json(raw_holdout)
-        if isinstance(raw_holdout, (Mapping, str)) and raw_holdout
-        else HoldoutSpec()
-    )
+    if isinstance(raw_holdout, HoldoutSpec):
+        holdout = raw_holdout
+    elif isinstance(raw_holdout, (Mapping, str)) and raw_holdout:
+        holdout = HoldoutSpec.from_json(raw_holdout)
+    else:
+        holdout = HoldoutSpec()
     excluded_items = (
         set(holdout.excluded_item_ids)
         | _int_set(answer_key_entry.get("masked_item_ids"))

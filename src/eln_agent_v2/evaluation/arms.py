@@ -295,6 +295,14 @@ def _collect_refs_from_tool_result(
             )
 
 
+def _unwrap_b2_final_text(text: str, json_payload: Mapping[str, Any] | None) -> str:
+    if isinstance(json_payload, dict) and isinstance(json_payload.get("final"), str):
+        final_val = json_payload["final"].strip()
+        if final_val:
+            return final_val
+    return text
+
+
 def _run_b2_tool_loop(
     *,
     user_prompt: str,
@@ -336,8 +344,8 @@ def _run_b2_tool_loop(
         resp = llm.complete_tools(messages=messages, tools=tool_defs, system=system_prompt, seed=seed)
         usage.append(resp.usage)
         if not resp.tool_calls:
-            final_text = resp.text
             final_json = resp.json_payload
+            final_text = _unwrap_b2_final_text(resp.text, final_json)
             break
 
         wire_tool_calls = [
@@ -404,8 +412,8 @@ def _run_b2_tool_loop(
             if tool_defs:
                 resp = llm.complete_tools(messages=messages, tools=tool_defs, system=system_prompt, seed=seed)
                 usage.append(resp.usage)
-                final_text = resp.text
                 final_json = resp.json_payload
+                final_text = _unwrap_b2_final_text(resp.text, final_json)
             else:
                 payload_dict, u_final = llm.complete_json(
                     prompt=json.dumps(messages, ensure_ascii=False),
@@ -568,7 +576,7 @@ def run_qa_arm(
     if arm not in ARMS:
         raise ValueError(f"Unknown QA arm: {arm!r}. Expected one of {ARMS}")
 
-    q_id = str(question.get("id") or "Q")
+    q_id = str(question.get("id") or question.get("question_id") or "").strip() or "Q"
     q_text = str(question.get("question") or "")
     raw_pid = question.get("project_id")
     project_id = int(raw_pid) if raw_pid is not None else None
@@ -752,8 +760,9 @@ def run_qa_arm(
                     llm=llm,
                     seed=seed,
                 )
-                if final_text.strip():
-                    answer_md = final_text.strip()
+                unwrapped_text = _unwrap_b2_final_text(final_text, final_json)
+                if unwrapped_text.strip():
+                    answer_md = unwrapped_text.strip()
                 elif isinstance(final_json, Mapping):
                     answer_md = str(
                         final_json.get("direct_answer")
@@ -849,7 +858,7 @@ def run_discovery_arm(
     if arm not in DISCOVERY_ARMS:
         raise ValueError(f"Unknown discovery arm: {arm!r}. Expected one of {DISCOVERY_ARMS}")
 
-    target_id = str(target.get("id") or "D")
+    target_id = str(target.get("id") or target.get("target_id") or "").strip() or "D"
     project_id = int(target["project_id"])
     target_prompt = str(target.get("target_prompt") or target.get("prompt") or "")
     max_proposals = int(target.get("max_proposals", 3))
@@ -939,7 +948,11 @@ def run_discovery_arm(
                     llm=llm,
                     seed=seed,
                 )
-                parsed = final_json if isinstance(final_json, Mapping) else _parse_json_object(final_text)
+                parsed = (
+                    final_json
+                    if isinstance(final_json, Mapping) and isinstance(final_json.get("proposals"), list)
+                    else _parse_json_object(final_text)
+                )
                 if isinstance(parsed, Mapping) and isinstance(parsed.get("proposals"), list):
                     proposals = [dict(p) for p in parsed["proposals"] if isinstance(p, Mapping)][:max_proposals]
                 elif final_text.strip():

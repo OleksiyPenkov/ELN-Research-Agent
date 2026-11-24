@@ -92,6 +92,8 @@ _READ_TOOL_DEFS: list[dict[str, Any]] = [
                 "query": {"type": "string"},
                 "project_id": {"type": "integer"},
                 "folder_id": {"type": "integer"},
+                "item_types": {"type": "array", "items": {"type": "string"}},
+                "exclude_item_types": {"type": "array", "items": {"type": "string"}},
                 "limit": {"type": "integer"},
             },
             "required": ["query"],
@@ -106,10 +108,20 @@ _READ_TOOL_DEFS: list[dict[str, Any]] = [
                 "query": {"type": "string"},
                 "project_id": {"type": "integer"},
                 "folder_id": {"type": "integer"},
+                "item_types": {"type": "array", "items": {"type": "string"}},
+                "exclude_item_types": {"type": "array", "items": {"type": "string"}},
                 "top_k": {"type": "integer"},
                 "limit": {"type": "integer"},
             },
             "required": ["query"],
+        },
+    },
+    {
+        "name": "list_value_types",
+        "description": "List defined measurement value types in the frozen snapshot.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"category": {"type": "string"}},
         },
     },
     {
@@ -245,6 +257,31 @@ def _require_int(args: Mapping[str, Any], *keys: str) -> int:
     raise _ToolNotFoundError(f"Missing required integer argument: {keys[0]}")
 
 
+def _parse_type_filter(raw: Any) -> set[str] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        cleaned = raw.strip().lower()
+        return {cleaned} if cleaned else None
+    if isinstance(raw, (list, tuple, set, frozenset)):
+        vals = {str(x).strip().lower() for x in raw if x is not None and str(x).strip()}
+        return vals or None
+    return None
+
+
+def _item_type_matches(
+    item_type: str,
+    include_types: set[str] | None,
+    exclude_types: set[str] | None,
+) -> bool:
+    norm = item_type.strip().lower()
+    if include_types is not None and norm not in include_types:
+        return False
+    if exclude_types is not None and norm in exclude_types:
+        return False
+    return True
+
+
 class ElnReplayServer:
     def __init__(self, snapshot_db: Path):
         self.db_path = Path(snapshot_db)
@@ -258,6 +295,10 @@ class ElnReplayServer:
         self._idf: dict[str, float] = {
             row["term"]: float(row["idf"])
             for row in self.conn.execute("SELECT term, idf FROM tfidf_vocab").fetchall()
+        }
+        self._item_types: dict[int, str] = {
+            int(row["id"]): str(row["item_type"] or "").strip().lower()
+            for row in self.conn.execute("SELECT id, item_type FROM items").fetchall()
         }
         self._passages: list[dict[str, Any]] = []
         self._passages_by_item: dict[int, list[dict[str, Any]]] = {}
@@ -298,6 +339,7 @@ class ElnReplayServer:
             "get_item_links": self._get_item_links,
             "get_item_tags": self._get_item_tags,
             "get_project_stats": self._get_project_stats,
+            "list_value_types": self._list_value_types,
         }
 
     def close(self) -> None:
@@ -385,6 +427,8 @@ class ElnReplayServer:
         obj.setdefault("project_id", int(row["project_id"]))
         if row["folder_id"] is not None:
             obj.setdefault("folder_id", int(row["folder_id"]))
+        if row["created_date"] and not obj.get("created_date"):
+            obj["created_date"] = row["created_date"]
         if "values" not in obj:
             val_rows = self.conn.execute(
                 "SELECT raw_json FROM values_tbl WHERE item_id = ? ORDER BY id",
@@ -491,6 +535,8 @@ class ElnReplayServer:
         query = str(args.get("query") or "").strip()
         pid = _as_int(args.get("project_id"))
         fid = _as_int(args.get("folder_id"))
+        include_types = _parse_type_filter(args.get("item_types"))
+        exclude_types = _parse_type_filter(args.get("exclude_item_types"))
         cap = max(1, _as_int(args.get("limit")) or 20)
         if not query:
             return {"query": query, "total": 0, "results": []}
@@ -513,10 +559,14 @@ class ElnReplayServer:
             params.append(fid)
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         item_rows = self.conn.execute(
-            f"SELECT id, project_id, folder_id, title, description, properties, notes, tags_json, created_date FROM items{where} ORDER BY id",
+            f"SELECT id, project_id, folder_id, item_type, title, description, properties, notes, tags_json, created_date FROM items{where} ORDER BY id",
             tuple(params),
         ).fetchall()
-        items_map = {int(r["id"]): r for r in item_rows}
+        items_map = {
+            int(r["id"]): r
+            for r in item_rows
+            if _item_type_matches(str(r["item_type"] or ""), include_types, exclude_types)
+        }
 
         for iid, row in items_map.items():
             if iid in ordered_scores:
@@ -570,12 +620,19 @@ class ElnReplayServer:
         query = str(args.get("query") or "").strip()
         pid = _as_int(args.get("project_id"))
         fid = _as_int(args.get("folder_id"))
+        include_types = _parse_type_filter(args.get("item_types"))
+        exclude_types = _parse_type_filter(args.get("exclude_item_types"))
         raw_cap = args.get("top_k") if args.get("top_k") is not None else args.get("limit")
         cap = max(1, _as_int(raw_cap) or 10)
         if not query:
             return {"groups": [], "total": 0, "total_passages": 0, "reranked": True, "sources": ["fts5", "vector"]}
 
-        fts_hits = self._fts5_item_ranks(query, pid, fid)
+        def _type_ok(item_id: int) -> bool:
+            if include_types is None and exclude_types is None:
+                return True
+            return _item_type_matches(self._item_types.get(item_id, ""), include_types, exclude_types)
+
+        fts_hits = [(iid, score) for iid, score in self._fts5_item_ranks(query, pid, fid) if _type_ok(iid)]
         fts_ranks = {iid: rank for rank, (iid, _) in enumerate(fts_hits, start=1)}
 
         q_vec = self._query_vector(query)
@@ -587,6 +644,8 @@ class ElnReplayServer:
             if pid is not None and p["project_id"] != pid:
                 continue
             if fid is not None and p["folder_id"] != fid:
+                continue
+            if not _type_ok(p["item_id"]):
                 continue
             cos = cosine_similarity(q_vec, p["vec"])
             passage_scores[p["id"]] = cos
@@ -810,11 +869,22 @@ class ElnReplayServer:
                 if par is not None:
                     children_map.setdefault(par, []).append(by_id[int(r["id"])])
 
+            seen: set[int] = set()
+
             def _attach(node: dict[str, Any]) -> dict[str, Any]:
                 out = dict(node)
                 nid = _as_int(out.get("id"))
+                if nid is not None:
+                    if nid in seen:
+                        out["children"] = []
+                        return out
+                    seen.add(nid)
                 if nid is not None and nid in children_map:
-                    out["children"] = [_attach(c) for c in children_map[nid]]
+                    out["children"] = [
+                        _attach(c)
+                        for c in children_map[nid]
+                        if _as_int(c.get("id")) not in seen
+                    ]
                 else:
                     out.setdefault("children", [])
                 return out
@@ -885,6 +955,43 @@ class ElnReplayServer:
         if pid is not None:
             out["project_id"] = pid
         return out
+
+    def _list_value_types(self, args: Mapping[str, Any]) -> dict[str, Any]:
+        cat_raw = str(args.get("category") or "").strip()
+        cat_filter = _as_int(cat_raw) if cat_raw else None
+        has_table = bool(
+            self.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='value_types'"
+            ).fetchone()
+        )
+        value_types: list[dict[str, Any]] = []
+        if has_table:
+            rows = self.conn.execute("SELECT raw_json FROM value_types ORDER BY id").fetchall()
+            for r in rows:
+                obj = json.loads(r["raw_json"])
+                if cat_filter is not None:
+                    if _as_int(obj.get("category")) != cat_filter:
+                        continue
+                value_types.append(obj)
+        else:
+            rows = self.conn.execute(
+                "SELECT DISTINCT value_type, units, rec_type FROM values_tbl WHERE value_type != '' ORDER BY LOWER(value_type), LOWER(units), LOWER(rec_type)"
+            ).fetchall()
+            for idx, r in enumerate(rows, start=1):
+                value_types.append(
+                    {
+                        "id": idx,
+                        "symbol": "",
+                        "title": str(r["value_type"]),
+                        "units": str(r["units"] or ""),
+                        "category": "",
+                        "description": "",
+                        "rec_type": str(r["rec_type"] or ""),
+                        "range_min": None,
+                        "range_max": None,
+                    }
+                )
+        return {"value_types": value_types}
 
     def handle_request(self, msg: Mapping[str, Any]) -> dict[str, Any] | None:
         method = msg.get("method")

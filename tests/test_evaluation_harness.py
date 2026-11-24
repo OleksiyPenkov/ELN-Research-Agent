@@ -1349,3 +1349,54 @@ def test_v1_bridge_collects_secondary_evidence_file_and_examined_zotero_known_re
     )
     assert scored["hallucinated_citations"] == 0
 
+
+def test_v1_bridge_adapts_zotero_json_to_markdown_and_preserves_markdown():
+    from eln_agent_v2.evaluation._v1_bridge import _V1ZoteroMcpAdapter, _adapt_zotero_tool_response
+    from eln_agent_v2.mcp_client import CallLog, StdioMCP
+
+    md_search = "# Results\n\n## 1. Existing Paper\n**Item Key:** ABCD1234\n**Date:** 2023\n"
+    assert _adapt_zotero_tool_response("zotero_search_items", md_search) == md_search
+    assert _adapt_zotero_tool_response("zotero_search_items", {"result": md_search}) == {"result": md_search}
+
+    zotero_cmd = [sys.executable, "-u", str(ZOTERO_FIXTURE_PATH)]
+    with StdioMCP("zotero", zotero_cmd, CallLog(), timeout=30.0) as zmcp:
+        wrapped = _V1ZoteroMcpAdapter(zmcp)
+
+        search_md = wrapped.call("zotero_search_items", query="Mo/Si thermalization", limit=3)
+        assert isinstance(search_md, str)
+        blocks = re.split(r"\n## \d+\. ", search_md)[1:]
+        assert blocks
+        key_m = re.search(r"\*\*Item Key:\*\*\s*(\w+)", blocks[0])
+        date_m = re.search(r"\*\*Date:\*\*\s*(.+)", blocks[0])
+        assert key_m and key_m.group(1) == "OPENMIR1"
+        assert date_m and "2021" in date_m.group(1)
+
+        meta_md = wrapped.call("zotero_get_item_metadata", item_key="OPENMIR1")
+        assert isinstance(meta_md, str)
+        assert re.search(r"^# .+", meta_md, re.M)
+        assert re.search(r"\b(10\.\d{4,9}/[^\s*|]+)", meta_md)
+
+        ft_text = wrapped.call("zotero_get_item_fulltext", item_key="OPENMIR1")
+        assert isinstance(ft_text, str)
+        assert "Gas-Phase Thermalization" in ft_text
+        assert not ft_text.lstrip().startswith("{")
+
+        notes_md = wrapped.call("zotero_get_notes", item_key="OPENMIR1")
+        assert isinstance(notes_md, str)
+        assert "Higher Ar pressure" in notes_md
+
+        v1_src = os.environ.get("ELN_V1_SRC", "").strip()
+        if v1_src:
+            if v1_src not in sys.path:
+                sys.path.insert(0, v1_src)
+            from eln_agent.evidence.zotero_gateway import ZoteroGateway as V1ZoteroGateway
+
+            zg = V1ZoteroGateway(wrapped)
+            hits = zg.search("Mo/Si thermalization", limit=3)
+            assert hits and hits[0]["key"] == "OPENMIR1"
+            assert hits[0]["date"] == "2021"
+            meta = zg.metadata("OPENMIR1")
+            assert meta["doi"] == "10.5555/openbench.mir.2021.001"
+            assert "Mo/Si" in (meta["title"] or "")
+            assert "Gas-Phase Thermalization" in (zg.fulltext("OPENMIR1") or "")
+

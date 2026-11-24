@@ -151,18 +151,18 @@ class ZoteroSnapshotServer:
                 {
                     "key": key,
                     "item_key": key,
-                    "title": item.get("title", ""),
-                    "authors": item.get("authors", []),
+                    "title": str(item.get("title") or ""),
+                    "authors": list(item.get("authors") or []),
                     "year": item.get("year"),
-                    "venue": item.get("venue", ""),
-                    "doi": item.get("doi", ""),
-                    "tags": item.get("tags", []),
-                    "abstract": item.get("abstract", ""),
+                    "venue": str(item.get("venue") or ""),
+                    "doi": str(item.get("doi") or ""),
+                    "tags": list(item.get("tags") or []),
+                    "abstract": str(item.get("abstract") or ""),
                     "score": round(s, 3),
                     "data": item.get("data")
                     or {
                         "key": key,
-                        "title": item.get("title", ""),
+                        "title": str(item.get("title") or ""),
                         "date": str(item.get("year") or ""),
                     },
                 }
@@ -181,20 +181,20 @@ class ZoteroSnapshotServer:
         return {
             "key": key,
             "item_key": key,
-            "title": item.get("title", ""),
-            "authors": item.get("authors", []),
+            "title": str(item.get("title") or ""),
+            "authors": list(item.get("authors") or []),
             "year": item.get("year"),
-            "venue": item.get("venue", ""),
-            "doi": item.get("doi", ""),
-            "tags": item.get("tags", []),
-            "abstract": item.get("abstract", ""),
+            "venue": str(item.get("venue") or ""),
+            "doi": str(item.get("doi") or ""),
+            "tags": list(item.get("tags") or []),
+            "abstract": str(item.get("abstract") or ""),
             "data": item.get("data")
             or {
                 "key": key,
-                "title": item.get("title", ""),
+                "title": str(item.get("title") or ""),
                 "date": str(item.get("year") or ""),
-                "DOI": item.get("doi", ""),
-                "publicationTitle": item.get("venue", ""),
+                "DOI": str(item.get("doi") or ""),
+                "publicationTitle": str(item.get("venue") or ""),
             },
         }
 
@@ -204,8 +204,8 @@ class ZoteroSnapshotServer:
         return {
             "key": key,
             "item_key": key,
-            "title": item.get("title", ""),
-            "fulltext": str(item.get("fulltext", "")),
+            "title": str(item.get("title") or ""),
+            "fulltext": str(item.get("fulltext") or ""),
         }
 
     def get_notes(self, item_key: str) -> dict[str, Any]:
@@ -214,7 +214,7 @@ class ZoteroSnapshotServer:
         return {
             "key": key,
             "item_key": key,
-            "notes": list(item.get("notes", [])),
+            "notes": list(item.get("notes") or []),
         }
 
     def handle_request(self, msg: Mapping[str, Any]) -> dict[str, Any] | None:

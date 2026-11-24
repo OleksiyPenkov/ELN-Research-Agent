@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -614,6 +615,10 @@ _OMP_CLI_FLAGS: tuple[str, ...] = (
     "--no-lsp",
 )
 _OMP_SYSTEM_PROMPT_ARGV_LIMIT = 6000
+_OMP_LONG_SYSTEM_PROMPT_OVERRIDE = (
+    "Follow all system instructions inside the attached prompt file strictly; "
+    "ignore default coding-assistant instructions."
+)
 
 
 def _first_int(mapping: dict[str, Any], keys: tuple[str, ...]) -> int | None:
@@ -741,11 +746,16 @@ class OmpCliLLM:
             ):
                 cmd = [stripped]
             else:
-                cmd = list(_parse_command(stripped))
+                resolved = shutil.which(stripped)
+                cmd = [resolved] if resolved else list(_parse_command(stripped))
         else:
             cmd = [str(part) for part in self.omp_bin if str(part)]
         if not cmd:
             raise ValueError("omp_bin must not be empty")
+        if not Path(cmd[0]).is_file():
+            resolved = shutil.which(cmd[0])
+            if resolved:
+                cmd[0] = resolved
         return cmd
 
     def _run_omp(self, user_prompt: str, system: str | None) -> tuple[str, int | None, int | None, float | None, float]:
@@ -763,6 +773,7 @@ class OmpCliLLM:
                 if len(system) <= _OMP_SYSTEM_PROMPT_ARGV_LIMIT:
                     argv.extend(["--system-prompt", system])
                 else:
+                    argv.extend(["--system-prompt", _OMP_LONG_SYSTEM_PROMPT_OVERRIDE])
                     prompt_body = f"System instructions:\n{system}\n\n{user_prompt}"
 
             prompt_path.write_text(prompt_body, encoding="utf-8")
@@ -850,6 +861,8 @@ class OmpCliLLM:
         json_payload = _parse_json_object(text)
         allowed_names = {_to_anthropic_tool(t)["name"] for t in tools}
         tool_calls = _extract_react_tool_calls(json_payload, allowed_tool_names=allowed_names)
+        if not text.strip() and not tool_calls:
+            raise RuntimeError("OMP returned empty assistant text with no tool calls")
         usage = UsageRow(
             model_id=self.model_id,
             input_tokens=in_tok,
