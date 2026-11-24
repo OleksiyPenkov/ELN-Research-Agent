@@ -677,3 +677,160 @@ def test_bulk_coating_thickness_metric_conversion_and_cluster_group_by_without_k
     assert temp_delta.value == pytest.approx(8.0)
     assert temp_delta.input_refs == ("eln:value/621", "eln:value/620")
 
+
+def test_review_regressions_x_unit_isolation_condition_fallback_label_and_nonfinite_conditions():
+    ont = load_ontology()
+
+    hold_records = [
+        _make_hardness(
+            "eln:value/701",
+            70,
+            20.0,
+            conditions={"indentation_load": (50.0, "mN"), "hold_time": (10.0, "min")},
+        ),
+        _make_hardness(
+            "eln:value/702",
+            71,
+            24.0,
+            conditions={"indentation_load": (50.0, "mN"), "hold_time": (30.0, "min")},
+        ),
+        _make_hardness(
+            "eln:value/703",
+            72,
+            28.0,
+            conditions={"indentation_load": (50.0, "mN"), "hold_time": (600.0, "s")},
+        ),
+    ]
+    slope_hold = DerivedCalc.compute("linear_slope", hold_records, ont, x_condition="hold_time")[0]
+    assert slope_hold.input_refs == ("eln:value/701", "eln:value/702")
+    assert slope_hold.skipped_incompatible_refs == ("eln:value/703",)
+    assert slope_hold.unit == "GPa/min"
+    assert slope_hold.value == pytest.approx(0.2)
+
+    std_dev_records = [
+        _make_hardness(
+            "eln:value/704",
+            73,
+            20.0,
+            conditions={"indentation_load": (50.0, "mN"), "std_dev": (0.1, "GPa")},
+        ),
+        _make_hardness(
+            "eln:value/705",
+            74,
+            24.0,
+            conditions={"indentation_load": (50.0, "mN"), "std_dev": (0.3, "GPa")},
+        ),
+        _make_hardness(
+            "eln:value/706",
+            75,
+            28.0,
+            conditions={"indentation_load": (50.0, "mN"), "std_dev": (200.0, "MPa")},
+        ),
+    ]
+    slope_std = DerivedCalc.compute("linear_slope", std_dev_records, ont, x_condition="std_dev")[0]
+    assert slope_std.input_refs == ("eln:value/704", "eln:value/705")
+    assert slope_std.skipped_incompatible_refs == ("eln:value/706",)
+    assert slope_std.unit == "GPa/GPa"
+    assert slope_std.value == pytest.approx(20.0)
+
+    cond_sub_a = _make_hardness(
+        "eln:value/710",
+        76,
+        24.0,
+        substrate=None,
+        underlayer=None,
+        sputter_mode=None,
+        thickness_definition=None,
+        conditions={
+            "indentation_load": (50.0, "mN"),
+            "substrate": ("steel", None),
+            "sputter_mode": ("DC_B", None),
+        },
+    )
+    cond_sub_b = _make_hardness(
+        "eln:value/711",
+        77,
+        61.0,
+        substrate=None,
+        underlayer=None,
+        sputter_mode=None,
+        thickness_definition=None,
+        conditions={
+            "indentation_load": (50.0, "mN"),
+            "substrate": ("Al2O3", None),
+            "underlayer": ("100 Å W", None),
+            "sputter_mode": ("RF", None),
+        },
+    )
+    cond_clusters = DerivedCalc.compute("group_by", [cond_sub_a, cond_sub_b], ont)
+    assert len(cond_clusters) == 2
+    keys = {m.group_key for m in cond_clusters}
+    assert len(keys) == 2
+    assert any("substrate=steel" in (k or "") and "mode=DC_B" in (k or "") for k in keys)
+    assert any("substrate=sapphire" in (k or "") and "mode=RF" in (k or "") for k in keys)
+
+    nan_a = _make_hardness(
+        "eln:value/720",
+        78,
+        25.0,
+        conditions={"indentation_load": (50.0, "mN"), "anneal_temperature": (float("nan"), "C")},
+    )
+    nan_b = _make_hardness(
+        "eln:value/721",
+        79,
+        25.0,
+        conditions={"indentation_load": (50.0, "mN"), "anneal_temperature": (float("nan"), "C")},
+    )
+    v_nan = assess_pair(nan_a, nan_b, ont)
+    assert v_nan.status == "not_comparable"
+    assert "anneal_temperature" in v_nan.mismatch_factors
+
+    inf_a = _make_hardness(
+        "eln:value/722",
+        80,
+        25.0,
+        conditions={"indentation_load": (50.0, "mN"), "hold_time": (float("inf"), "min")},
+    )
+    inf_b = _make_hardness(
+        "eln:value/723",
+        81,
+        25.0,
+        conditions={"indentation_load": (50.0, "mN"), "hold_time": (float("inf"), "min")},
+    )
+    v_inf = assess_pair(inf_a, inf_b, ont)
+    assert v_inf.status == "not_comparable"
+    assert "hold_time" in v_inf.mismatch_factors
+
+    bool_num_a = _make_hardness(
+        "eln:value/724",
+        82,
+        25.0,
+        conditions={"indentation_load": (50.0, "mN"), "anneal_temperature": (True, "C")},  # type: ignore[dict-item]
+    )
+    bool_num_b = _make_hardness(
+        "eln:value/725",
+        83,
+        25.0,
+        conditions={"indentation_load": (50.0, "mN"), "anneal_temperature": (True, "C")},  # type: ignore[dict-item]
+    )
+    v_bool_num = assess_pair(bool_num_a, bool_num_b, ont)
+    assert v_bool_num.status == "not_comparable"
+    assert "anneal_temperature" in v_bool_num.mismatch_factors
+
+    bool_vs_int_a = _make_hardness(
+        "eln:value/726",
+        84,
+        25.0,
+        conditions={"indentation_load": (50.0, "mN"), "vacuum_flag": (True, None)},  # type: ignore[dict-item]
+    )
+    bool_vs_int_b = _make_hardness(
+        "eln:value/727",
+        85,
+        25.0,
+        conditions={"indentation_load": (50.0, "mN"), "vacuum_flag": (1, None)},
+    )
+    v_bool_int = assess_pair(bool_vs_int_a, bool_vs_int_b, ont)
+    assert v_bool_int.status == "not_comparable"
+    assert "vacuum_flag" in v_bool_int.mismatch_factors
+
+

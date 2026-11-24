@@ -10,10 +10,6 @@ from eln_agent_v2.reasoning.comparability import (
     extract_condition_numeric,
     extract_group_key,
     normalize_key,
-    normalize_sputter_mode,
-    normalize_substrate,
-    normalize_thickness_definition,
-    normalize_underlayer,
 )
 from eln_agent_v2.reasoning.models import DerivedMetric, EvidenceRecord
 
@@ -62,11 +58,14 @@ def _cluster_comparable(
     ontology: Ontology,
     *,
     ignore_factors: frozenset[str] = frozenset(),
+    x_values: dict[int, tuple[float, str]] | None = None,
 ) -> list[list[tuple[int, EvidenceRecord]]]:
     clusters: list[list[tuple[int, EvidenceRecord]]] = []
     for idx, rec in indexed_records:
         placed = False
         for cluster in clusters:
+            if x_values is not None and any(x_values[idx][1] != x_values[member_idx][1] for member_idx, _ in cluster):
+                continue
             if all(
                 _assess_pair(rec, member, ontology, ignore_factors=ignore_factors).status != "not_comparable"
                 for _, member in cluster
@@ -88,11 +87,10 @@ def _select_primary_cluster(
 def _cluster_label(cluster: list[tuple[int, EvidenceRecord]], ontology: Ontology) -> str:
     rep = cluster[0][1]
     canonical_q = ontology.resolve_quantity(rep.quantity_key) or normalize_key(rep.quantity_key)
-    is_xray = ontology.profile_for(canonical_q) == "xray_multilayer"
-    sub, _ = normalize_substrate(rep.substrate, default_glass=is_xray)
-    ul = normalize_underlayer(rep.underlayer)
-    sm = normalize_sputter_mode(rep.sputter_mode)
-    td = normalize_thickness_definition(rep.thickness_definition)
+    sub = extract_group_key(rep, "substrate", ontology)
+    ul = extract_group_key(rep, "underlayer", ontology)
+    sm = extract_group_key(rep, "sputter_mode", ontology)
+    td = extract_group_key(rep, "thickness_definition", ontology)
     parts = [
         canonical_q,
         rep.material.strip() or "unspecified_material",
@@ -306,7 +304,12 @@ class DerivedCalc:
                 if not eligible:
                     last_error = ValueError(f"No eligible comparable records in group {g_key!r}")
                     continue
-                clusters = _cluster_comparable(eligible, ontology, ignore_factors=ignore_factors)
+                clusters = _cluster_comparable(
+                    eligible,
+                    ontology,
+                    ignore_factors=ignore_factors,
+                    x_values=x_values,
+                )
                 primary = _select_primary_cluster(clusters)
                 primary_indices = {idx for idx, _ in primary}
                 skipped = [item for item in g_items if item[0] not in primary_indices] + missing_group
@@ -333,7 +336,12 @@ class DerivedCalc:
         if not eligible:
             raise ValueError(f"Operation {op!r} has no eligible numeric records")
 
-        clusters = _cluster_comparable(eligible, ontology, ignore_factors=ignore_factors)
+        clusters = _cluster_comparable(
+            eligible,
+            ontology,
+            ignore_factors=ignore_factors,
+            x_values=x_values,
+        )
         primary = _select_primary_cluster(clusters)
         primary_indices = {idx for idx, _ in primary}
         skipped = [item for item in indexed if item[0] not in primary_indices]

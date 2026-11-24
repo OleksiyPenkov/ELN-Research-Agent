@@ -296,6 +296,20 @@ def extract_group_key(
     return f"{num:.6g}{unit_suffix}"
 
 
+def _is_nonfinite_numeric(val: float | str) -> bool:
+    if isinstance(val, bool):
+        return False
+    if isinstance(val, (int, float)):
+        return not math.isfinite(float(val))
+    if isinstance(val, str) and val.strip():
+        try:
+            num = float(val.strip())
+        except ValueError:
+            return False
+        return not math.isfinite(num)
+    return False
+
+
 def _compare_condition_entries(
     key: str,
     entry_a: tuple[float | str, str | None],
@@ -305,12 +319,25 @@ def _compare_condition_entries(
 ) -> bool:
     val_a, unit_a = entry_a
     val_b, unit_b = entry_b
+    if _is_nonfinite_numeric(val_a) or _is_nonfinite_numeric(val_b):
+        notes.append(f"Condition {key!r} contains a non-finite numeric value.")
+        return False
+
     resolved = ontology.resolve_quantity(key)
-    if resolved is not None and ontology.quantities[resolved].value_type == "numeric":
+    is_numeric_ontology = resolved is not None and ontology.quantities[resolved].value_type == "numeric"
+
+    if isinstance(val_a, bool) or isinstance(val_b, bool):
+        if is_numeric_ontology:
+            return False
+        return isinstance(val_a, bool) and isinstance(val_b, bool) and val_a is val_b
+
+    if is_numeric_ontology and resolved is not None:
         num_a = _coerce_finite_float(val_a)
         num_b = _coerce_finite_float(val_b)
         if num_a is None or num_b is None:
-            return normalize_key(str(val_a)) == normalize_key(str(val_b))
+            if isinstance(val_a, str) and isinstance(val_b, str):
+                return normalize_key(val_a) == normalize_key(val_b)
+            return False
         try:
             norm_a, norm_ua = ontology.normalize_value(resolved, num_a, unit_a)
             norm_b, norm_ub = ontology.normalize_value(resolved, num_b, unit_b)
@@ -331,6 +358,8 @@ def _compare_condition_entries(
         if ua != ub:
             return False
         return math.isclose(num_a, num_b, rel_tol=1e-6, abs_tol=1e-9)
+    if (num_a is None) != (num_b is None):
+        return False
 
     return normalize_key(str(val_a)) == normalize_key(str(val_b))
 
