@@ -126,8 +126,11 @@ def _to_anthropic_tool(tool: dict) -> dict:
     }
 
 
-def _extract_react_tool_calls(payload: dict | None) -> list[dict]:
-    if not isinstance(payload, dict):
+def _extract_react_tool_calls(
+    payload: dict | None,
+    allowed_tool_names: set[str] | None = None,
+) -> list[dict]:
+    if not isinstance(payload, dict) or "final" in payload:
         return []
     calls: list[dict] = []
     raw_list = payload.get("tool_calls")
@@ -136,13 +139,13 @@ def _extract_react_tool_calls(payload: dict | None) -> list[dict]:
             if not isinstance(item, dict):
                 continue
             name = item.get("name") or item.get("action") or item.get("tool")
-            if isinstance(name, str) and name:
+            if isinstance(name, str) and name and (allowed_tool_names is None or name in allowed_tool_names):
                 args = _normalize_tool_args(item.get("arguments", item.get("args", item.get("input", {}))))
                 calls.append({"id": str(item.get("id") or f"react_{idx}"), "name": name, "arguments": args})
         return calls
 
-    name = payload.get("action") or payload.get("tool") or payload.get("name")
-    if isinstance(name, str) and name:
+    name = payload.get("action") or payload.get("tool")
+    if isinstance(name, str) and name and (allowed_tool_names is None or name in allowed_tool_names):
         args = _normalize_tool_args(payload.get("arguments", payload.get("args", payload.get("input", {}))))
         calls.append({"id": str(payload.get("id") or "react_1"), "name": name, "arguments": args})
     return calls
@@ -317,7 +320,8 @@ class OpenAICompatibleLLM:
         data, elapsed = self._post(payload)
         text = data["choices"][0]["message"].get("content") or ""
         json_payload = _parse_json_object(text)
-        tool_calls = _extract_react_tool_calls(json_payload)
+        allowed_names = {_to_anthropic_tool(t)["name"] for t in tools}
+        tool_calls = _extract_react_tool_calls(json_payload, allowed_tool_names=allowed_names)
         usage = self._usage_from_response(data, elapsed, len(tool_calls))
         return ToolResponse(text=text, json_payload=json_payload, tool_calls=tool_calls, usage=usage)
 
@@ -395,19 +399,42 @@ class AnthropicMessagesLLM:
                 if isinstance(content, str) and content:
                     sys_parts.append(content)
                 continue
+            if role == "assistant" and msg.get("tool_calls"):
+                blocks: list[dict] = []
+                if isinstance(content, str) and content:
+                    blocks.append({"type": "text", "text": content})
+                elif isinstance(content, list):
+                    blocks.extend(content)
+                for idx, tc in enumerate(msg["tool_calls"], start=1):
+                    if isinstance(tc.get("function"), dict):
+                        fn = tc["function"]
+                        name = fn.get("name", "")
+                        args = _normalize_tool_args(fn.get("arguments", {}))
+                    else:
+                        name = tc.get("name", "")
+                        args = _normalize_tool_args(tc.get("arguments", tc.get("input", {})))
+                    blocks.append(
+                        {
+                            "type": "tool_use",
+                            "id": str(tc.get("id") or f"toolu_{idx}"),
+                            "name": name,
+                            "input": args,
+                        }
+                    )
+                out.append({"role": "assistant", "content": blocks})
+                continue
             if role == "tool":
-                out.append(
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "tool_result",
-                                "tool_use_id": str(msg.get("tool_call_id") or msg.get("id") or "tool_1"),
-                                "content": content if isinstance(content, str) else json.dumps(content),
-                            }
-                        ],
-                    }
-                )
+                block: dict[str, Any] = {
+                    "type": "tool_result",
+                    "tool_use_id": str(msg.get("tool_call_id") or msg.get("id") or "tool_1"),
+                    "content": content if isinstance(content, str) else json.dumps(content),
+                }
+                if msg.get("is_error"):
+                    block["is_error"] = True
+                if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):
+                    out[-1]["content"].append(block)
+                else:
+                    out.append({"role": "user", "content": [block]})
                 continue
             out.append({"role": role, "content": content})
         return ("\n\n".join(sys_parts) if sys_parts else None), out

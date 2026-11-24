@@ -21,7 +21,8 @@ All runtime settings are loaded from environment variables via `eln_agent_v2.con
 | Variable | Default | Description |
 | --- | --- | --- |
 | `ELN_AGENT_LLM_PROVIDER` | `openai_compatible` | `openai_compatible` or `anthropic` |
-| `ELN_AGENT_LLM_BASE_URL` | `http://127.0.0.1:8081/v1` | Base URL for HTTP LLM endpoint |
+| `ELN_AGENT_LLM_BASE_URL` | `http://127.0.0.1:8081/v1` | Base URL for HTTP LLM endpoint (falls back to `STRATA_BASE_URL`) |
+| `STRATA_BASE_URL` | `http://127.0.0.1:8081/v1` | Local Strata OpenAI-compatible server base URL |
 | `ELN_AGENT_LLM_MODEL` | `""` | Model identifier |
 | `ELN_AGENT_LLM_API_KEY` | `""` | API key (falls back to `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`) |
 | `ELN_AGENT_LLM_TIMEOUT` | `120.0` | HTTP request timeout in seconds |
@@ -29,6 +30,9 @@ All runtime settings are loaded from environment variables via `eln_agent_v2.con
 | `ELN_AGENT_COST_PER_1M_IN` | `0.0` | Input token cost rate (USD per 1M tokens) |
 | `ELN_AGENT_COST_PER_1M_OUT` | `0.0` | Output token cost rate (USD per 1M tokens) |
 | `ELN_MCP_COMMAND` | `""` | Command argv (JSON list or shell-split string) for the ELN stdio MCP server |
+| `ELN_COMMUNITY_MCP_EXE` | `""` | Executable path for the ELN Community MCP server (fallback when `ELN_MCP_COMMAND` is unset) |
+| `ELN_COMMUNITY_PLUGINS` | `None` | Optional path to ELN Community plugins directory |
+| `ELN_V1_SRC` | `None` | Optional path to ELN v1 reference sources |
 | `ELN_AGENT_MCP_TIMEOUT` | `120.0` | MCP JSON-RPC call timeout in seconds |
 | `ELN_AGENT_MCP_MAX_RESPONSE_CHARS` | `400000` | Maximum allowed MCP tool response length |
 | `ELN_AGENT_DATA_DIR` | `None` | Optional external data directory |

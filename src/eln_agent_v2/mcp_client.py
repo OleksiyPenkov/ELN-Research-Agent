@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import queue
-import re
 import subprocess
 import threading
 import time
@@ -16,26 +15,6 @@ class MCPError(RuntimeError):
         self.tool = tool
         self.kind = kind
         self.message = message
-
-
-class FailureList(list):
-    LOST = re.compile(r"\w+ server lost after (?:timeout|pipe closed|server exit)")
-
-    def append(self, text):
-        m = self.LOST.search(str(text))
-        if m:
-            text = m.group()
-            if text in self:
-                return
-        super().append(text)
-
-    def extend(self, items):
-        for item in items:
-            self.append(item)
-
-    def __iadd__(self, items):
-        self.extend(items)
-        return self
 
 
 @dataclass

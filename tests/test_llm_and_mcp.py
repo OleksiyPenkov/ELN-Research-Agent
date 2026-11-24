@@ -241,7 +241,108 @@ def test_stdio_mcp_allowed_writes_allowlist_and_limits(fake_mcp_server_script):
         assert exc_err.value.kind == "tool_error"
 
 
+def test_anthropic_multi_turn_tool_loop_payload(httpx_mock_transport):
+    captured: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured.append(body)
+        if len(captured) == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "content": [
+                        {"type": "text", "text": "Fetching both items."},
+                        {"type": "tool_use", "id": "toolu_a", "name": "get_item", "input": {"id": 1}},
+                        {"type": "tool_use", "id": "toolu_b", "name": "get_item", "input": {"id": 2}},
+                    ],
+                    "usage": {"input_tokens": 100, "output_tokens": 45},
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "content": [{"type": "text", "text": "Both items retrieved."}],
+                "usage": {"input_tokens": 220, "output_tokens": 20},
+            },
+        )
+
+    ant = AnthropicMessagesLLM(
+        model_id="claude-sonnet-5-5",
+        api_key="ant-key",
+        transport=httpx_mock_transport(handler),
+    )
+    tools = [{"name": "get_item", "description": "Get item", "input_schema": {"type": "object"}}]
+    messages: list[dict] = [{"role": "user", "content": "Compare items 1 and 2."}]
+    turn1 = ant.complete_tools(messages, tools=tools)
+    assert len(turn1.tool_calls) == 2
+
+    messages.append({"role": "assistant", "content": turn1.text, "tool_calls": turn1.tool_calls})
+    messages.append({"role": "tool", "tool_call_id": "toolu_a", "content": '{"id": 1}'})
+    messages.append({"role": "tool", "tool_call_id": "toolu_b", "content": '{"id": 2}'})
+
+    turn2 = ant.complete_tools(messages, tools=tools)
+    assert turn2.text == "Both items retrieved."
+    assert turn2.tool_calls == []
+
+    second_msgs = captured[1]["messages"]
+    assert [m["role"] for m in second_msgs] == ["user", "assistant", "user"]
+    assert second_msgs[1]["content"] == [
+        {"type": "text", "text": "Fetching both items."},
+        {"type": "tool_use", "id": "toolu_a", "name": "get_item", "input": {"id": 1}},
+        {"type": "tool_use", "id": "toolu_b", "name": "get_item", "input": {"id": 2}},
+    ]
+    assert second_msgs[2]["content"] == [
+        {"type": "tool_result", "tool_use_id": "toolu_a", "content": '{"id": 1}'},
+        {"type": "tool_result", "tool_use_id": "toolu_b", "content": '{"id": 2}'},
+    ]
+
+
+def test_react_fallback_does_not_misclassify_final_json_with_name(httpx_mock_transport):
+    responses = iter(
+        [
+            '{"name": "Specimen-01", "thickness_A": 42.5}',
+            '{"final": "Summary ready", "action": "list_items", "name": "Specimen-01"}',
+            '{"name": "list_items", "arguments": {"limit": 5}}',
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"role": "assistant", "content": next(responses)}}],
+                "usage": {"prompt_tokens": 50, "completion_tokens": 15},
+            },
+        )
+
+    llm = OpenAICompatibleLLM(
+        base_url="http://127.0.0.1:8081/v1",
+        model_id="strata-local",
+        enable_native_tools=False,
+        transport=httpx_mock_transport(handler),
+    )
+    tools = [{"name": "list_items", "description": "List items", "input_schema": {"type": "object"}}]
+
+    r1 = llm.complete_tools([{"role": "user", "content": "q"}], tools=tools)
+    assert r1.tool_calls == []
+    assert r1.json_payload == {"name": "Specimen-01", "thickness_A": 42.5}
+
+    r2 = llm.complete_tools([{"role": "user", "content": "q"}], tools=tools)
+    assert r2.tool_calls == []
+    assert r2.json_payload is not None and r2.json_payload["final"] == "Summary ready"
+
+    r3 = llm.complete_tools([{"role": "user", "content": "q"}], tools=tools)
+    assert r3.tool_calls == []
+
+
 def test_config_loads_from_env():
+    from pathlib import Path
+    from eln_agent_v2 import mcp_client
+    from eln_agent_v2.config import _parse_command
+
+    assert not hasattr(mcp_client, "FailureList")
+
     cfg = load_config(
         {
             "ELN_AGENT_LLM_PROVIDER": "anthropic",
@@ -256,3 +357,24 @@ def test_config_loads_from_env():
     assert cfg.llm_api_key == "sk-test"
     assert cfg.llm_enable_native_tools is False
     assert cfg.mcp_timeout == 45.0
+
+    win_exe = "tools\\eln-community\\mcp_server.exe"
+    plugins_dir = "tools\\eln-community\\plugins"
+    v1_dir = "src_ref\\eln_agent"
+    cfg_strata = load_config(
+        {
+            "STRATA_BASE_URL": "http://127.0.0.1:9090/v1",
+            "ELN_COMMUNITY_MCP_EXE": win_exe,
+            "ELN_COMMUNITY_PLUGINS": plugins_dir,
+            "ELN_V1_SRC": v1_dir,
+        }
+    )
+    assert cfg_strata.llm_base_url == "http://127.0.0.1:9090/v1"
+    assert cfg_strata.strata_base_url == "http://127.0.0.1:9090/v1"
+    assert cfg_strata.eln_community_mcp_exe == win_exe
+    assert cfg_strata.eln_mcp_command == (win_exe,)
+    assert cfg_strata.eln_community_plugins == Path(plugins_dir)
+    assert cfg_strata.eln_v1_src == Path(v1_dir)
+
+    parsed_cmd = _parse_command('"Program Files\\ELN\\mcp.exe" --stdio --dir tools\\db', posix=False)
+    assert parsed_cmd == ("Program Files\\ELN\\mcp.exe", "--stdio", "--dir", "tools\\db")

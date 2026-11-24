@@ -15,6 +15,7 @@ DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com"
 class AgentConfig:
     llm_provider: str = "openai_compatible"
     llm_base_url: str = DEFAULT_OPENAI_BASE_URL
+    strata_base_url: str = DEFAULT_OPENAI_BASE_URL
     llm_model: str = ""
     llm_api_key: str = ""
     llm_timeout: float = 120.0
@@ -22,6 +23,9 @@ class AgentConfig:
     llm_cost_per_1m_in: float = 0.0
     llm_cost_per_1m_out: float = 0.0
     eln_mcp_command: tuple[str, ...] = ()
+    eln_community_mcp_exe: str = ""
+    eln_community_plugins: Path | None = None
+    eln_v1_src: Path | None = None
     mcp_timeout: float = 120.0
     mcp_max_response_chars: int = 400_000
     data_dir: Path | None = None
@@ -38,7 +42,13 @@ def _parse_bool(raw: str | None, default: bool) -> bool:
     raise ValueError(f"Invalid boolean value: {raw!r}")
 
 
-def _parse_command(raw: str | None) -> tuple[str, ...]:
+def _unwrap_quotes(token: str) -> str:
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in {'"', "'"}:
+        return token[1:-1]
+    return token
+
+
+def _parse_command(raw: str | None, *, posix: bool | None = None) -> tuple[str, ...]:
     if raw is None or not raw.strip():
         return ()
     stripped = raw.strip()
@@ -47,13 +57,18 @@ def _parse_command(raw: str | None) -> tuple[str, ...]:
         if not isinstance(parsed, list) or not all(isinstance(x, str) for x in parsed):
             raise ValueError("ELN_MCP_COMMAND JSON value must be a list of strings")
         return tuple(parsed)
-    return tuple(shlex.split(stripped))
+    use_posix = (os.name != "nt") if posix is None else posix
+    tokens = shlex.split(stripped, posix=use_posix)
+    if not use_posix:
+        tokens = [_unwrap_quotes(t) for t in tokens]
+    return tuple(tokens)
 
 
 def load_config(env: Mapping[str, str] | None = None) -> AgentConfig:
     src = os.environ if env is None else env
     provider = src.get("ELN_AGENT_LLM_PROVIDER", "openai_compatible").strip().lower() or "openai_compatible"
-    default_url = DEFAULT_ANTHROPIC_BASE_URL if provider == "anthropic" else DEFAULT_OPENAI_BASE_URL
+    strata_url = src.get("STRATA_BASE_URL", "").strip() or DEFAULT_OPENAI_BASE_URL
+    default_url = DEFAULT_ANTHROPIC_BASE_URL if provider == "anthropic" else strata_url
     base_url = src.get("ELN_AGENT_LLM_BASE_URL", "").strip() or default_url
 
     api_key = src.get("ELN_AGENT_LLM_API_KEY", "").strip()
@@ -61,18 +76,29 @@ def load_config(env: Mapping[str, str] | None = None) -> AgentConfig:
         fallback_var = "ANTHROPIC_API_KEY" if provider == "anthropic" else "OPENAI_API_KEY"
         api_key = src.get(fallback_var, "").strip()
 
+    mcp_exe = _unwrap_quotes(src.get("ELN_COMMUNITY_MCP_EXE", "").strip())
+    mcp_cmd = _parse_command(src.get("ELN_MCP_COMMAND"))
+    if not mcp_cmd and mcp_exe:
+        mcp_cmd = (mcp_exe,)
+
+    plugins_raw = src.get("ELN_COMMUNITY_PLUGINS", "").strip()
+    v1_src_raw = src.get("ELN_V1_SRC", "").strip()
     data_dir_raw = src.get("ELN_AGENT_DATA_DIR", "").strip()
     return AgentConfig(
         llm_provider=provider,
         llm_base_url=base_url,
+        strata_base_url=strata_url,
         llm_model=src.get("ELN_AGENT_LLM_MODEL", "").strip(),
         llm_api_key=api_key,
         llm_timeout=float(src.get("ELN_AGENT_LLM_TIMEOUT", "120.0")),
         llm_enable_native_tools=_parse_bool(src.get("ELN_AGENT_NATIVE_TOOLS"), True),
         llm_cost_per_1m_in=float(src.get("ELN_AGENT_COST_PER_1M_IN", "0.0")),
         llm_cost_per_1m_out=float(src.get("ELN_AGENT_COST_PER_1M_OUT", "0.0")),
-        eln_mcp_command=_parse_command(src.get("ELN_MCP_COMMAND")),
+        eln_mcp_command=mcp_cmd,
+        eln_community_mcp_exe=mcp_exe,
+        eln_community_plugins=Path(_unwrap_quotes(plugins_raw)) if plugins_raw else None,
+        eln_v1_src=Path(_unwrap_quotes(v1_src_raw)) if v1_src_raw else None,
         mcp_timeout=float(src.get("ELN_AGENT_MCP_TIMEOUT", "120.0")),
         mcp_max_response_chars=int(src.get("ELN_AGENT_MCP_MAX_RESPONSE_CHARS", "400000")),
-        data_dir=Path(data_dir_raw) if data_dir_raw else None,
+        data_dir=Path(_unwrap_quotes(data_dir_raw)) if data_dir_raw else None,
     )

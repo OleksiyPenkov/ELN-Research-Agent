@@ -13,7 +13,6 @@ from eln_agent_v2.mcp_client import (
     WRITE_TOOLS,
     CallLog,
     CallRecord,
-    FailureList,
     MCPError,
     StdioMCP,
 )
@@ -23,7 +22,6 @@ __all__ = [
     "AnthropicMessagesLLM",
     "CallLog",
     "CallRecord",
-    "FailureList",
     "LLMProtocol",
     "MCPError",
     "OpenAICompatibleLLM",
