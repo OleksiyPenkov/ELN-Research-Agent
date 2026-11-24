@@ -8,6 +8,7 @@ from typing import Any
 from eln_agent_v2.config import _parse_command, load_config
 from eln_agent_v2.evaluation.arms import ARMS, DISCOVERY_ARMS, run_discovery_arm, run_qa_arm
 from eln_agent_v2.evaluation.blinded_forms import DEFAULT_BLINDED_ARMS, build_blinded_packets
+from eln_agent_v2.evaluation.campaign import CampaignConfig, run_campaign
 from eln_agent_v2.evaluation.metrics import score_qa_run
 from eln_agent_v2.evaluation.stats import (
     cohen_kappa_quadratic,
@@ -60,6 +61,15 @@ def _parse_arms(raw: str | None, default: tuple[str, ...]) -> tuple[str, ...]:
         return default
     parsed = tuple(a.strip() for a in raw.split(",") if a.strip())
     return parsed if parsed else default
+
+
+def _parse_seeds(raw: str | None) -> tuple[int, ...]:
+    if not raw or not raw.strip():
+        return (1, 2, 3)
+    parsed = tuple(int(s.strip()) for s in raw.split(",") if s.strip())
+    if not parsed:
+        raise ValueError("--seeds must contain at least one integer")
+    return parsed
 
 
 def _cmd_run_qa(args: argparse.Namespace) -> int:
@@ -122,6 +132,65 @@ def _cmd_run_discovery(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_run_campaign(args: argparse.Namespace) -> int:
+    items = json.loads(Path(args.suite).read_text(encoding="utf-8"))
+    if not isinstance(items, list):
+        raise ValueError("--suite JSON file must contain a list of QA questions or discovery targets")
+    default_arms = ARMS if args.mode == "qa" else DISCOVERY_ARMS
+    selected_arms = _parse_arms(args.arms, default_arms)
+    seeds = _parse_seeds(args.seeds)
+    upstream_cmd = _parse_cmd(args.upstream_cmd)
+    zotero_cmd = _parse_cmd(args.zotero_cmd)
+    cfg = load_config()
+    llm = _build_llm_from_config()
+    model_label = (
+        args.model_label.strip()
+        or cfg.llm_model
+        or str(getattr(llm, "model_id", "") or "").strip()
+        or cfg.llm_provider
+    )
+    campaign_cfg = CampaignConfig(
+        campaign_id=args.campaign_id,
+        mode=args.mode,
+        model_label=model_label,
+        arms=selected_arms,
+        seeds=seeds,
+        out_dir=Path(args.out_dir),
+        max_retries=int(args.max_retries),
+        backoff_seconds=float(args.backoff_seconds),
+        enable_stage2_parser=not bool(args.disable_stage2_parser),
+    )
+    summary = run_campaign(
+        config=campaign_cfg,
+        items=items,
+        upstream_cmd=upstream_cmd,
+        zotero_cmd=zotero_cmd,
+        llm=llm,
+    )
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    return 0
+
+
+def _summarize_scored_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    n = len(rows)
+    trap_rows = [r for r in rows if r["is_trap"]]
+    trap_count = len(trap_rows)
+    return {
+        "count": n,
+        "trap_count": trap_count,
+        "mean_recall": sum(r["recall"] for r in rows) / n if n else 0.0,
+        "mean_precision": sum(r["precision"] for r in rows) / n if n else 0.0,
+        "mean_f1": sum(r["f1"] for r in rows) / n if n else 0.0,
+        "mean_numeric_fidelity": sum(r["numeric_fidelity"] for r in rows) / n if n else 0.0,
+        "trap_pass_rate": (
+            sum(1 for r in trap_rows if r["trap_passed"]) / trap_count if trap_count else None
+        ),
+        "total_false_contradictions": sum(1 for r in rows if r["false_contradiction"]),
+        "total_hallucinated_citations": sum(r["hallucinated_citations"] for r in rows),
+        "total_leakage_violations": sum(r["leakage_violations"] for r in rows),
+    }
+
+
 def _cmd_score(args: argparse.Namespace) -> int:
     runs = json.loads(Path(args.runs).read_text(encoding="utf-8"))
     key_list = json.loads(Path(args.key).read_text(encoding="utf-8"))
@@ -143,24 +212,13 @@ def _cmd_score(args: argparse.Namespace) -> int:
             }
         )
 
-    n = len(scored_rows)
-    trap_rows = [r for r in scored_rows if r["is_trap"]]
-    trap_count = len(trap_rows)
-    summary = {
-        "count": n,
-        "trap_count": trap_count,
-        "mean_recall": sum(r["recall"] for r in scored_rows) / n if n else 0.0,
-        "mean_precision": sum(r["precision"] for r in scored_rows) / n if n else 0.0,
-        "mean_f1": sum(r["f1"] for r in scored_rows) / n if n else 0.0,
-        "mean_numeric_fidelity": sum(r["numeric_fidelity"] for r in scored_rows) / n if n else 0.0,
-        "trap_pass_rate": (
-            sum(1 for r in trap_rows if r["trap_passed"]) / trap_count if trap_count else None
-        ),
-        "total_false_contradictions": sum(1 for r in scored_rows if r["false_contradiction"]),
-        "total_hallucinated_citations": sum(r["hallucinated_citations"] for r in scored_rows),
-        "total_leakage_violations": sum(r["leakage_violations"] for r in scored_rows),
-    }
-    payload = {"summary": summary, "rows": scored_rows}
+    summary = _summarize_scored_rows(scored_rows)
+    rows_by_arm: dict[str, list[dict[str, Any]]] = {}
+    for row in scored_rows:
+        arm_key = str(row["arm"]) if row.get("arm") is not None else "unknown"
+        rows_by_arm.setdefault(arm_key, []).append(row)
+    by_arm = {arm_key: _summarize_scored_rows(arm_rows) for arm_key, arm_rows in rows_by_arm.items()}
+    payload = {"summary": summary, "by_arm": by_arm, "rows": scored_rows}
     out_text = json.dumps(payload, indent=2, ensure_ascii=False)
     if args.out:
         Path(args.out).write_text(out_text + "\n", encoding="utf-8")
@@ -243,6 +301,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_disc.add_argument("--seed", type=int, default=1)
     p_disc.add_argument("--out", default="")
     p_disc.set_defaults(func=_cmd_run_discovery)
+
+    p_camp = sub.add_parser("run-campaign", help="Run a resumable multi-arm multi-seed evaluation campaign")
+    p_camp.add_argument("--campaign-id", required=True)
+    p_camp.add_argument("--mode", choices=("qa", "discovery"), required=True)
+    p_camp.add_argument("--suite", required=True)
+    p_camp.add_argument("--upstream-cmd", required=True)
+    p_camp.add_argument("--zotero-cmd", default="")
+    p_camp.add_argument("--arms", default="")
+    p_camp.add_argument("--seeds", default="1,2,3")
+    p_camp.add_argument("--out-dir", required=True)
+    p_camp.add_argument("--model-label", default="")
+    p_camp.add_argument("--max-retries", type=int, default=3)
+    p_camp.add_argument("--backoff-seconds", type=float, default=2.0)
+    p_camp.add_argument("--disable-stage2-parser", action="store_true")
+    p_camp.set_defaults(func=_cmd_run_campaign)
 
     p_score = sub.add_parser("score", help="Score QA run outputs against an answer key")
     p_score.add_argument("--runs", required=True)
