@@ -243,6 +243,23 @@ def _extract_series_rows(series_entry: Mapping[str, Any]) -> list[dict[str, Any]
     return []
 
 
+def _is_missing_series_row(row: Mapping[str, Any]) -> bool:
+    status = str(row.get("status") or "").strip().lower()
+    has_item = row.get("item_id") is not None
+    return status in _MISSING_CELL_STATUSES or (not has_item and status not in _COMPLETED_CELL_STATUSES)
+
+
+def _completed_series_item_ids(series_entry: Mapping[str, Any]) -> set[int]:
+    ids: set[int] = set()
+    for row in _extract_series_rows(series_entry):
+        if _is_missing_series_row(row):
+            continue
+        iid = _extract_id(row, "item_id")
+        if iid is not None:
+            ids.add(iid)
+    return ids
+
+
 def _summarize_series(
     series_list: list[dict[str, Any]],
     known_refs: set[str],
@@ -264,9 +281,7 @@ def _summarize_series(
         completed_rows: list[dict[str, Any]] = []
         missing_rows: list[dict[str, Any]] = []
         for row in rows:
-            status = str(row.get("status") or "").strip().lower()
-            has_item = row.get("item_id") is not None
-            if status in _MISSING_CELL_STATUSES or (not has_item and status not in _COMPLETED_CELL_STATUSES):
+            if _is_missing_series_row(row):
                 missing_rows.append(row)
             else:
                 completed_rows.append(row)
@@ -327,13 +342,28 @@ def _collect_text_strings(value: Any, out: list[str]) -> None:
             _collect_text_strings(elem, out)
         return
     if isinstance(value, Mapping):
-        for key in ("title", "description", "text", "content", "body", "note", "notes", "abstract", "abstractNote", "snippet", "excerpt"):
+        for key in (
+            "data",
+            "raw",
+            "title",
+            "description",
+            "text",
+            "content",
+            "body",
+            "note",
+            "notes",
+            "abstract",
+            "abstractNote",
+            "snippet",
+            "excerpt",
+        ):
             if key in value:
                 _collect_text_strings(value[key], out)
 
 
 def _summarize_item_notes(
     items: list[dict[str, Any]],
+    values_by_item: Mapping[int, list[dict[str, Any]]],
     ontology: Ontology,
     known_refs: set[str],
 ) -> tuple[list[dict[str, Any]], dict[int, list[float]]]:
@@ -361,6 +391,48 @@ def _summarize_item_notes(
                         nums.append(nv)
                     except ValueError:
                         pass
+
+        process_and_spec_values: list[dict[str, Any]] = []
+        for v in values_by_item.get(iid, []):
+            raw_q = str(v.get("value_type") or v.get("type_name") or v.get("key") or v.get("name") or "").strip()
+            if not raw_q:
+                continue
+            rec_type = str(v.get("rec_type") or "Unknown").strip()
+            q_canon = ontology.resolve_quantity(raw_q)
+            is_cond_or_meta = q_canon is not None and ontology.quantities[q_canon].role in {"condition", "metadata"}
+            if rec_type.upper() not in {"PROCESS", "SPEC"} and not is_cond_or_meta:
+                continue
+            vid = _extract_id(v, "id", "value_id")
+            v_ref = f"[eln:value/{vid}]" if vid is not None else ref
+            known_refs.add(v_ref)
+            raw_val = v.get("value")
+            raw_unit = str(v.get("units") or v.get("unit") or "").strip()
+            process_and_spec_values.append(
+                {
+                    "ref": v_ref,
+                    "key": raw_q,
+                    "canonical_key": q_canon,
+                    "value": raw_val,
+                    "unit": raw_unit,
+                    "rec_type": rec_type,
+                }
+            )
+            num_val = _coerce_float(raw_val)
+            if num_val is not None:
+                nums.append(num_val)
+                if q_canon is not None and ontology.quantities[q_canon].value_type == "numeric":
+                    try:
+                        nv, _ = ontology.normalize_value(q_canon, num_val, raw_unit or None)
+                        nums.append(nv)
+                    except ValueError:
+                        pass
+            elif isinstance(raw_val, str) and raw_val.strip():
+                for _, tok_val in _extract_numeric_tokens(raw_val):
+                    nums.append(tok_val)
+            tol = _coerce_float(v.get("tolerance"))
+            if tol is not None:
+                nums.append(tol)
+
         item_context_nums[iid] = nums
 
         notes_texts: list[str] = []
@@ -377,6 +449,7 @@ def _summarize_item_notes(
                 "notes": notes_texts,
                 "tags": list(item.get("tags") or []) if isinstance(item.get("tags"), list) else [],
                 "extracted_context": extracted_summary,
+                "process_and_spec_values": process_and_spec_values,
             }
         )
     return summaries, item_context_nums
@@ -467,15 +540,56 @@ def _fetch_zotero_evidence(
         text_chunks.extend(note_strings)
 
         corpus[key] = "\n".join(text_chunks)
-        title = str(meta.get("title") or hit.get("title") or "").strip()
-        abstract = str(meta.get("abstractNote") or meta.get("abstract") or hit.get("abstractNote") or hit.get("abstract") or "").strip()
+        meta_data = meta.get("data") if isinstance(meta.get("data"), Mapping) else {}
+        hit_data = hit.get("data") if isinstance(hit.get("data"), Mapping) else {}
+        raw_meta_text = meta.get("raw").strip() if isinstance(meta.get("raw"), str) else ""
+        title = str(
+            meta.get("title")
+            or meta_data.get("title")
+            or hit.get("title")
+            or hit_data.get("title")
+            or ""
+        ).strip()
+        abstract = str(
+            meta.get("abstractNote")
+            or meta.get("abstract")
+            or meta_data.get("abstractNote")
+            or meta_data.get("abstract")
+            or hit.get("abstractNote")
+            or hit.get("abstract")
+            or hit_data.get("abstractNote")
+            or hit_data.get("abstract")
+            or raw_meta_text[:2500]
+            or ""
+        ).strip()
+        year = (
+            meta.get("year")
+            or meta.get("date")
+            or meta_data.get("year")
+            or meta_data.get("date")
+            or hit.get("year")
+            or hit.get("date")
+            or hit_data.get("year")
+            or hit_data.get("date")
+        )
+        authors = (
+            meta.get("authors")
+            or meta.get("creators")
+            or meta_data.get("authors")
+            or meta_data.get("creators")
+            or hit.get("authors")
+            or hit.get("creators")
+            or hit_data.get("authors")
+            or hit_data.get("creators")
+            or []
+        )
         items_out.append(
             {
                 "key": key,
                 "ref": ref,
                 "title": title,
-                "year": meta.get("year") or meta.get("date") or hit.get("year") or hit.get("date"),
-                "authors": meta.get("authors") or meta.get("creators") or hit.get("authors") or hit.get("creators") or [],
+                "year": year,
+                "authors": authors,
                 "abstract": abstract,
                 "fulltext_excerpt": fulltext.strip()[:2500] if isinstance(fulltext, str) else "",
                 "notes": note_strings[:10],
@@ -805,11 +919,16 @@ def _audit_proposal(
     if bad_supporting:
         reasons.append(f"unverified_supporting_eln_ids: {', '.join(_dedup_preserve(bad_supporting))}")
 
-    all_prose = "\n".join(
+    claim_prose = "\n".join(
         [
             proposal.statement,
             proposal.mechanism,
             proposal.predicted_direction_or_range,
+        ]
+    )
+    all_prose = "\n".join(
+        [
+            claim_prose,
             proposal.falsification_criterion,
             *proposal.confounders_and_controls,
         ]
@@ -818,7 +937,8 @@ def _audit_proposal(
     for raw_tok, norm_tok in _extract_refs_from_text(all_prose):
         if norm_tok not in allowed_refs:
             hallucinated_citations.append(raw_tok)
-        elif norm_tok.startswith("eln:"):
+    for _, norm_tok in _extract_refs_from_text(claim_prose):
+        if norm_tok in allowed_refs and norm_tok.startswith("eln:"):
             _register_ref(norm_tok)
     if hallucinated_citations:
         reasons.append(f"hallucinated_citations: {', '.join(_dedup_preserve(hallucinated_citations))}")
@@ -846,6 +966,11 @@ def _audit_proposal(
             continue
         verified_lit_quotes.append(quote)
 
+    implicated_item_ids = set(cited_item_ids)
+    for sid in cited_series_ids:
+        if sid in series_by_id:
+            implicated_item_ids.update(_completed_series_item_ids(series_by_id[sid]))
+
     confounders_text = "\n".join(proposal.confounders_and_controls)
     missing_confounders: list[str] = []
     for pair in pairs:
@@ -855,20 +980,16 @@ def _audit_proposal(
         b_norm = _normalize_ref(pair.b_ref)
         a_item = ref_to_item_id.get(a_norm)
         b_item = ref_to_item_id.get(b_norm)
-        a_cited = (a_norm in cited_refs) or (a_item is not None and a_item in cited_item_ids)
-        b_cited = (b_norm in cited_refs) or (b_item is not None and b_item in cited_item_ids)
-
-        if a_cited and b_cited:
-            req_factors = [
-                f
-                for f in pair.mismatch_factors
-                if f in _TRACKED_CONFOUNDER_FACTORS or f in {"material", "unit_domain"}
-            ]
-        elif (a_cited or b_cited) and ("material" not in pair.mismatch_factors) and ("quantity_key" not in pair.mismatch_factors):
-            req_factors = [f for f in pair.mismatch_factors if f in _TRACKED_CONFOUNDER_FACTORS]
-        else:
+        a_cited = (a_norm in cited_refs) or (a_item is not None and a_item in implicated_item_ids)
+        b_cited = (b_norm in cited_refs) or (b_item is not None and b_item in implicated_item_ids)
+        if not (a_cited and b_cited):
             continue
 
+        req_factors = [
+            f
+            for f in pair.mismatch_factors
+            if f in _TRACKED_CONFOUNDER_FACTORS or f in {"material", "unit_domain"}
+        ]
         for factor in req_factors:
             if not _factor_acknowledged(factor, confounders_text) and factor not in missing_confounders:
                 missing_confounders.append(factor)
@@ -980,7 +1101,7 @@ def run_discovery_v2(
     ref_to_item_id = _build_ref_to_item_id(project, evidence)
     series_summary, series_by_id = _summarize_series(project.series, known_refs)
     hypotheses_summary, hypotheses_by_id = _summarize_hypotheses(project.hypotheses, known_refs)
-    item_notes, item_context_nums = _summarize_item_notes(project.items, ontology, known_refs)
+    item_notes, item_context_nums = _summarize_item_notes(project.items, project.values_by_item, ontology, known_refs)
     zotero_items, zotero_corpus = _fetch_zotero_evidence(project, evidence, target_prompt, zotero, known_refs)
 
     if limit == 0:
