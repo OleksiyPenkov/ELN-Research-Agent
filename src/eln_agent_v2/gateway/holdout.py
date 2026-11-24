@@ -209,28 +209,30 @@ def _extract_temps_from_mapping(mapping: Mapping[str, Any], out: list[float]) ->
 def _extract_temps_from_value_row(row: Mapping[str, Any], out: list[float]) -> None:
     label = " ".join(
         str(row.get(k) or "")
-        for k in ("value_type", "type_name", "key", "key_name", "name", "description")
+        for k in ("value_type", "type_name", "key", "key_name", "name", "label", "description")
     )
     units = str(row.get("units") or row.get("unit") or "").strip().lower()
-    raw_val = row.get("value")
-    if isinstance(raw_val, str):
-        out.extend(extract_temperatures_c_from_text(raw_val))
-    if isinstance(row.get("description"), str):
-        out.extend(extract_temperatures_c_from_text(row["description"]))
+    for text_field in ("value", "label", "description"):
+        tv = row.get(text_field)
+        if isinstance(tv, str):
+            out.extend(extract_temperatures_c_from_text(tv))
     if _is_temp_key(label) or units in _CELSIUS_UNITS:
-        num: float | None = None
-        if isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
-            num = float(raw_val)
-        elif isinstance(raw_val, str):
-            try:
-                num = float(raw_val.strip())
-            except ValueError:
-                num = None
-        if num is not None:
-            if units in _KELVIN_UNITS:
-                num -= 273.15
-            if -273.15 <= num <= 4000.0:
-                out.append(num)
+        is_kelvin = units in _KELVIN_UNITS or (not units and _is_kelvin_key(label))
+        for num_field in ("value", "range_min", "range_max"):
+            raw_val = row.get(num_field)
+            num: float | None = None
+            if isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool):
+                num = float(raw_val)
+            elif isinstance(raw_val, str):
+                try:
+                    num = float(raw_val.strip())
+                except ValueError:
+                    num = None
+            if num is not None:
+                if is_kelvin:
+                    num -= 273.15
+                if -273.15 <= num <= 4000.0:
+                    out.append(num)
 
 
 def extract_max_temperature_c(
@@ -261,6 +263,13 @@ def extract_max_temperature_c(
         nested = record.get(nested_key)
         if isinstance(nested, Mapping):
             _extract_temps_from_mapping(nested, temps)
+        elif isinstance(nested, list):
+            for entry in nested:
+                if isinstance(entry, str):
+                    temps.extend(extract_temperatures_c_from_text(entry))
+                elif isinstance(entry, Mapping):
+                    _extract_temps_from_mapping(entry, temps)
+                    _extract_temps_from_value_row(entry, temps)
 
     for list_key in ("entries", "passages"):
         entries = record.get(list_key)

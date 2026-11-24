@@ -218,6 +218,7 @@ class MaskedMcpProxy:
         self._items: dict[int, dict[str, Any]] = {}
         self._item_values: dict[int, list[dict[str, Any]]] = {}
         self._series_meta: dict[int, dict[str, Any]] = {}
+        self._hypothesis_cache: dict[int, dict[str, Any] | None] = {}
         self._file_to_item: dict[int, int] = {}
         self._hidden_folder_ids: set[int] = set(holdout.excluded_folder_ids)
         self._hidden_item_ids: set[int] = set(holdout.excluded_item_ids)
@@ -575,6 +576,12 @@ class MaskedMcpProxy:
             fid = _first_int(hit, "folder_id", "id")
             if fid is not None and fid in self._hidden_folder_ids:
                 return False
+            if (
+                self.holdout.allowed_projects is not None
+                and pid is None
+                and (fid is None or fid not in self._folders)
+            ):
+                return False
             if fid is not None and fid in self._folders:
                 if not self.holdout.is_project_allowed(_project_id_of(self._folders[fid])):
                     return False
@@ -728,14 +735,20 @@ class MaskedMcpProxy:
             elif isinstance(raw_cells, list):
                 kept_cells = []
                 had_cell_item_refs = False
+                remaining_cell_items = 0
                 for cval in raw_cells:
                     cc, rem, href = self._sanitize_nested_cell_value(cval)
                     if href:
                         had_cell_item_refs = True
                     if isinstance(cval, Mapping) and cc is None and rem:
                         continue
+                    if href and (
+                        (isinstance(cval, Mapping) and cc is not None)
+                        or (isinstance(cval, list) and bool(cc))
+                    ):
+                        remaining_cell_items += 1
                     kept_cells.append(cc)
-                if had_cell_item_refs and not kept_cells:
+                if had_cell_item_refs and remaining_cell_items == 0:
                     return None
                 out["cells"] = kept_cells
 
@@ -815,29 +828,104 @@ class MaskedMcpProxy:
                         out[ck] = len(filtered_rows)
         return out
 
-    def _filter_hypothesis_record(self, hyp: Mapping[str, Any]) -> dict[str, Any] | None:
+    def _hydrate_hypothesis(self, hyp_id: int) -> dict[str, Any] | None:
+        if hyp_id not in self._hypothesis_cache:
+            detail = self._safe_upstream_payload("get_hypothesis", {"hypothesis_id": hyp_id})
+            self._hypothesis_cache[hyp_id] = dict(detail) if isinstance(detail, Mapping) else None
+        return self._hypothesis_cache[hyp_id]
+
+    def _check_hypothesis_refs(self, record: Mapping[str, Any]) -> tuple[bool, int, bool]:
+        had_refs = False
+        remaining = 0
+        stripped = False
+        if isinstance(record.get("item_ids"), list):
+            orig = record["item_ids"]
+            if orig:
+                had_refs = True
+            kept = [x for x in orig if not self._is_item_hidden(_as_int(x))]
+            if len(kept) != len(orig):
+                stripped = True
+            remaining += len(kept)
+        for ref_key in ("runs", "evidence", "items"):
+            if isinstance(record.get(ref_key), list):
+                orig = record[ref_key]
+                if orig:
+                    had_refs = True
+                kept = [
+                    r
+                    for r in orig
+                    if not isinstance(r, Mapping)
+                    or self._is_record_visible(r, allow_generic_id=(ref_key == "items"))
+                ]
+                if len(kept) != len(orig):
+                    stripped = True
+                remaining += len(kept)
+        return had_refs, remaining, stripped
+
+    def _filter_hypothesis_record_with_status(
+        self,
+        hyp: Mapping[str, Any],
+    ) -> tuple[dict[str, Any] | None, bool]:
         pid = _project_id_of(hyp)
         if pid is not None and not self.holdout.is_project_allowed(pid):
-            return None
+            return None, True
         fid = _folder_id_of(hyp)
         if fid is not None and fid in self._hidden_folder_ids:
-            return None
+            return None, True
         scalar_iid = _as_int(hyp.get("item_id"))
         if scalar_iid is not None and self._is_item_hidden(scalar_iid):
-            return None
+            return None, True
         if self.holdout.cutoff_date is not None:
             rec_date = parse_record_date(hyp)
             if rec_date is not None and rec_date > self.holdout.cutoff_date:
-                return None
+                return None, True
         if self.holdout.max_temperature_c is not None:
             max_t = extract_max_temperature_c(hyp)
             if max_t is not None and max_t > self.holdout.max_temperature_c:
-                return None
+                return None, True
 
         out = dict(hyp)
         had_item_refs = False
         remaining_refs = 0
         stripped_any = False
+
+        has_inline_ref_fields = any(
+            isinstance(out.get(k), list) for k in ("item_ids", "runs", "evidence", "items")
+        )
+        if not has_inline_ref_fields and self.holdout.is_active():
+            hid = _first_int(out, "id", "hypothesis_id")
+            detail = self._hydrate_hypothesis(hid) if hid is not None else None
+            if detail is not None:
+                d_pid = _project_id_of(detail)
+                if d_pid is not None and not self.holdout.is_project_allowed(d_pid):
+                    return None, True
+                d_fid = _folder_id_of(detail)
+                if d_fid is not None and d_fid in self._hidden_folder_ids:
+                    return None, True
+                d_scalar_iid = _as_int(detail.get("item_id"))
+                if d_scalar_iid is not None and self._is_item_hidden(d_scalar_iid):
+                    return None, True
+                if self.holdout.cutoff_date is not None:
+                    d_date = parse_record_date(detail)
+                    if d_date is not None and d_date > self.holdout.cutoff_date:
+                        return None, True
+                if self.holdout.max_temperature_c is not None:
+                    d_temp = extract_max_temperature_c(detail)
+                    if d_temp is not None and d_temp > self.holdout.max_temperature_c:
+                        return None, True
+                detail_has_ref_fields = any(
+                    isinstance(detail.get(k), list) for k in ("item_ids", "runs", "evidence", "items")
+                )
+                if detail_has_ref_fields:
+                    d_had, d_rem, d_stripped = self._check_hypothesis_refs(detail)
+                    if d_had and d_rem == 0:
+                        return None, True
+                    if d_stripped:
+                        stripped_any = True
+                else:
+                    stripped_any = True
+            else:
+                stripped_any = True
 
         if isinstance(out.get("item_ids"), list):
             orig = out["item_ids"]
@@ -864,14 +952,16 @@ class MaskedMcpProxy:
                 remaining_refs += len(filtered_refs)
 
         if had_item_refs and remaining_refs == 0:
-            return None
+            return None, True
 
         if isinstance(out.get("children"), list):
             orig_children = out["children"]
             cleaned_children = []
             for ch in orig_children:
                 if isinstance(ch, Mapping):
-                    filtered_ch = self._filter_hypothesis_record(ch)
+                    filtered_ch, child_stripped = self._filter_hypothesis_record_with_status(ch)
+                    if child_stripped:
+                        stripped_any = True
                     if filtered_ch is not None:
                         cleaned_children.append(filtered_ch)
                     else:
@@ -882,7 +972,11 @@ class MaskedMcpProxy:
             for agg_key in _HYPOTHESIS_AGGREGATE_KEYS:
                 out.pop(agg_key, None)
 
-        return out
+        return out, stripped_any
+
+    def _filter_hypothesis_record(self, hyp: Mapping[str, Any]) -> dict[str, Any] | None:
+        filtered, _ = self._filter_hypothesis_record_with_status(hyp)
+        return filtered
 
     def _record_audit(self, tool: str, decision: str, arguments: Mapping[str, Any]) -> None:
         self.scoped_calls.append(
@@ -1215,8 +1309,13 @@ class MaskedMcpProxy:
                 for r in rows:
                     if not isinstance(r, Mapping):
                         visible.append(r)
+                        continue
+                    hit_type = str(r.get("type") or r.get("entity_type") or r.get("kind") or "").strip().lower()
+                    if hit_type == "hypothesis":
+                        fh = self._filter_hypothesis_record(r)
+                        if fh is not None:
+                            visible.append(fh)
                     elif self._is_search_hit_visible(r):
-                        hit_type = str(r.get("type") or r.get("entity_type") or "").strip().lower()
                         visible.append(dict(r) if hit_type == "folder" else self._sanitize_item_dict(r))
                 return _rebuild_list_envelope(payload, key, visible), None
 
@@ -1307,11 +1406,14 @@ class MaskedMcpProxy:
         if name == "get_hypothesis_tree":
             if isinstance(payload, Mapping):
                 if isinstance(payload.get("root"), Mapping):
-                    filtered_root = self._filter_hypothesis_record(payload["root"])
+                    filtered_root, root_stripped = self._filter_hypothesis_record_with_status(payload["root"])
                     if filtered_root is None:
                         return None, "Hypothesis tree not found"
                     out = dict(payload)
                     out["root"] = filtered_root
+                    if root_stripped:
+                        for agg_key in _HYPOTHESIS_AGGREGATE_KEYS:
+                            out.pop(agg_key, None)
                     return out, None
                 rows, key = _extract_list_envelope(payload, ("hypotheses", "tree", "roots", "results", "items"))
                 if rows is not None:

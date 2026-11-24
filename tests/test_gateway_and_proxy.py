@@ -1232,3 +1232,274 @@ def test_proxy_large_project_over_200_items_and_fail_closed_files_without_allowe
             mcp.call("extract_file_data", file_id=99999)
         csv_ok = mcp.call("extract_file_data", file_id=503)
         assert "0.67" in str(csv_ok)
+
+
+def _write_round2_eln_server(tmp_path: Path) -> list[str]:
+    script = tmp_path / "round2_eln_server.py"
+    code = """
+import json
+import sys
+
+PROJECTS = [
+    {"id": 15, "title": "Allowed Project"},
+    {"id": 99, "title": "Disallowed Project"},
+]
+
+FOLDERS = [
+    {"id": 10, "project_id": 15, "parent_folder_id": None, "title": "Visible"},
+    {"id": 72, "project_id": 15, "parent_folder_id": None, "title": "Excluded"},
+    {"id": 990, "project_id": 99, "parent_folder_id": None, "title": "Secret"},
+]
+
+ITEMS = {
+    687: {"id": 687, "project_id": 15, "folder_id": 72, "title": "Excluded item", "description": "Hidden", "tags": []},
+    690: {"id": 690, "project_id": 15, "folder_id": 10, "title": "Hot item 600 C", "description": "600 C", "tags": []},
+    691: {"id": 691, "project_id": 15, "folder_id": 10, "title": "Visible A", "description": "500 C", "tags": []},
+    692: {"id": 692, "project_id": 15, "folder_id": 10, "title": "Visible B", "description": "450 C", "tags": []},
+}
+
+SERIES = [
+    {"id": 20, "project_id": 15, "target_folder_id": 10, "title": "List-of-lists cells series"},
+    {
+        "id": 21,
+        "project_id": 15,
+        "target_folder_id": 10,
+        "title": "Fixed list temp series",
+        "plan": {"fixed": [{"value_type_id": 12, "label": "Anneal Temperature", "value": 650.0, "tol": 5.0}]},
+    },
+    {
+        "id": 22,
+        "project_id": 15,
+        "target_folder_id": 10,
+        "title": "Factor list temp series",
+        "plan": {"factors": [{"value_type_id": 12, "label": "Temperature", "range_min": 400.0, "range_max": 600.0}]},
+    },
+]
+
+SERIES_TABLES = {
+    20: {
+        "series_id": 20,
+        "project_id": 15,
+        "rows": [
+            {
+                "slot_id": "s1",
+                "state": "done",
+                "origin": "planned",
+                "cell_marks": ["x", "ok"],
+                "cells": [
+                    [{"item_id": 687, "value": 68.1}],
+                    [{"item_id": 691, "value": 69.5}],
+                ],
+            },
+            {
+                "slot_id": "s2",
+                "state": "done",
+                "origin": "planned",
+                "cell_marks": ["x", "x"],
+                "cells": [
+                    [{"item_id": 687, "value": 68.1}],
+                    [{"item_id": 690, "value": 67.0}],
+                ],
+            },
+        ],
+        "total": 2,
+    },
+    21: {"series_id": 21, "project_id": 15, "rows": [{"item_id": 691}], "total": 1},
+    22: {"series_id": 22, "project_id": 15, "rows": [{"item_id": 691}], "total": 1},
+}
+
+HYP_DETAILS = {
+    201: {"id": 201, "project_id": 15, "runs": [{"item_id": 691}, {"item_id": 687}], "item_ids": [691, 687]},
+    202: {"id": 202, "project_id": 15, "runs": [{"item_id": 687}], "item_ids": [687]},
+    203: {"id": 203, "project_id": 15, "runs": [{"item_id": 691}], "item_ids": [691]},
+    204: {"id": 204, "project_id": 15, "runs": [{"item_id": 692}, {"item_id": 687}], "item_ids": [692, 687]},
+}
+
+TOOLS = [
+    "list_projects", "list_folders", "list_items", "get_item",
+    "query_values", "search", "list_series", "get_series_table",
+    "get_hypothesis", "get_hypothesis_tree",
+]
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    method = msg.get("method")
+    if method == "notifications/initialized":
+        continue
+    rid = msg.get("id")
+    if method == "initialize":
+        res = {"protocolVersion": "2024-11-05", "serverInfo": {"name": "round2-eln", "version": "0.1"}, "capabilities": {}}
+    elif method == "tools/list":
+        res = {"tools": [{"name": t, "description": t, "inputSchema": {"type": "object"}} for t in TOOLS]}
+    elif method == "tools/call":
+        params = msg.get("params", {})
+        name = params.get("name")
+        args = params.get("arguments") or {}
+        if name == "list_projects":
+            payload = {"projects": PROJECTS}
+        elif name == "list_folders":
+            pid = args.get("project_id")
+            payload = {"folders": [f for f in FOLDERS if pid is None or f["project_id"] == pid]}
+        elif name == "list_items":
+            pid = args.get("project_id")
+            payload = {"items": [it for it in ITEMS.values() if pid is None or it["project_id"] == pid]}
+        elif name == "get_item":
+            iid = int(args["item_id"])
+            if iid not in ITEMS:
+                res = {"isError": True, "content": [{"type": "text", "text": f"Item {iid} not found"}]}
+                sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}) + "\\n")
+                sys.stdout.flush()
+                continue
+            payload = ITEMS[iid]
+        elif name == "query_values":
+            payload = {"values": []}
+        elif name == "list_series":
+            pid = args.get("project_id")
+            payload = {"series": [s for s in SERIES if pid is None or s["project_id"] == pid]}
+        elif name == "get_series_table":
+            payload = SERIES_TABLES[int(args["series_id"])]
+        elif name == "get_hypothesis":
+            hid = int(args["hypothesis_id"])
+            if hid not in HYP_DETAILS:
+                res = {"isError": True, "content": [{"type": "text", "text": f"Hypothesis {hid} not found"}]}
+                sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}) + "\\n")
+                sys.stdout.flush()
+                continue
+            payload = HYP_DETAILS[hid]
+        elif name == "get_hypothesis_tree":
+            mode = args.get("root_id")
+            if mode == 203:
+                payload = {
+                    "headline": {"n": 3, "mean": 68.5},
+                    "root": {
+                        "id": 203,
+                        "project_id": 15,
+                        "status": "open",
+                        "derived_state": "supported",
+                        "headline": {"n": 3, "mean": 68.5},
+                        "children": [
+                            {
+                                "id": 204,
+                                "project_id": 15,
+                                "status": "open",
+                                "derived_state": "supported",
+                                "headline": {"n": 2, "mean": 68.0},
+                            }
+                        ],
+                    },
+                }
+            else:
+                payload = {
+                    "hypotheses": [
+                        {"id": 201, "project_id": 15, "status": "open", "headline": {"n": 2, "mean": 68.8}},
+                        {"id": 202, "project_id": 15, "status": "open", "headline": {"n": 1, "mean": 68.1}},
+                        {"id": 205, "project_id": 15, "status": "open", "headline": {"n": 4, "mean": 69.0}},
+                    ]
+                }
+        elif name == "search":
+            payload = {
+                "results": [
+                    {"id": 990, "type": "folder", "title": "Disallowed folder without project_id"},
+                    {"id": 10, "type": "folder", "title": "Visible folder without project_id"},
+                    {
+                        "id": 201,
+                        "type": "hypothesis",
+                        "project_id": 15,
+                        "title": "Mixed hypothesis hit",
+                        "headline": {"n": 2, "mean": 68.8},
+                        "runs": [{"item_id": 691}, {"item_id": 687}],
+                        "item_ids": [691, 687],
+                    },
+                    {
+                        "id": 202,
+                        "type": "hypothesis",
+                        "project_id": 15,
+                        "title": "Hidden hypothesis hit",
+                        "runs": [{"item_id": 687}],
+                        "item_ids": [687],
+                    },
+                ]
+            }
+        else:
+            payload = {"ok": True}
+        res = {"content": [{"type": "text", "text": json.dumps(payload)}]}
+    else:
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "unknown"}}) + "\\n")
+        sys.stdout.flush()
+        continue
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}) + "\\n")
+    sys.stdout.flush()
+"""
+    script.write_text(code.strip() + "\n", encoding="utf-8")
+    return [sys.executable, "-u", str(script)]
+
+
+def test_proxy_round2_regressions_list_cells_plan_lists_compact_tree_and_search(tmp_path: Path):
+    from eln_agent_v2.gateway.holdout import extract_max_temperature_c
+
+    assert (
+        extract_max_temperature_c(
+            {"fixed": [{"value_type_id": 12, "label": "Anneal Temperature", "value": 650.0, "tol": 5.0}]}
+        )
+        == 650.0
+    )
+    assert (
+        extract_max_temperature_c(
+            {"factors": [{"value_type_id": 12, "label": "Temperature", "range_min": 400.0, "range_max": 600.0}]}
+        )
+        == 600.0
+    )
+
+    upstream_argv = _write_round2_eln_server(tmp_path)
+    spec = HoldoutSpec(
+        allowed_projects=frozenset({15}),
+        excluded_folder_ids=frozenset({72}),
+        excluded_item_ids=frozenset({687}),
+        max_temperature_c=550.0,
+    )
+    holdout_path = tmp_path / "holdout_r2.json"
+    holdout_path.write_text(spec.to_json(), encoding="utf-8")
+    proxy_argv = [
+        sys.executable,
+        "-u",
+        "-m",
+        "eln_agent_v2.gateway.masked_mcp_proxy",
+        "--holdout-json",
+        str(holdout_path),
+        "--",
+        *upstream_argv,
+    ]
+
+    with StdioMCP("masked-r2", proxy_argv, CallLog(), env=_proxy_env()) as mcp:
+        series = mcp.call("list_series", project_id=15)["series"]
+        assert [s["id"] for s in series] == [20]
+
+        st20 = mcp.call("get_series_table", series_id=20)
+        assert [r["slot_id"] for r in st20["rows"]] == ["s1"]
+        assert st20["rows"][0]["cells"] == [[], [{"item_id": 691, "value": 69.5}]]
+        assert st20["total"] == 1
+        with pytest.raises(MCPError):
+            mcp.call("get_series_table", series_id=21)
+        with pytest.raises(MCPError):
+            mcp.call("get_series_table", series_id=22)
+
+        compact_tree = mcp.call("get_hypothesis_tree", project_id=15)["hypotheses"]
+        assert [h["id"] for h in compact_tree] == [201, 205]
+        for node in compact_tree:
+            assert "headline" not in node
+
+        wrapped_tree = mcp.call("get_hypothesis_tree", root_id=203)
+        assert "headline" not in wrapped_tree
+        assert "headline" not in wrapped_tree["root"]
+        assert [ch["id"] for ch in wrapped_tree["root"]["children"]] == [204]
+        assert "headline" not in wrapped_tree["root"]["children"][0]
+
+        hits = mcp.call("search", query="mixed", project_id=15)["results"]
+        assert [(h["type"], h["id"]) for h in hits] == [("folder", 10), ("hypothesis", 201)]
+        hyp_hit = hits[1]
+        assert hyp_hit["item_ids"] == [691]
+        assert hyp_hit["runs"] == [{"item_id": 691}]
+        assert "headline" not in hyp_hit
