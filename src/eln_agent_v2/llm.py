@@ -641,12 +641,13 @@ def _extract_omp_cost(usage_dict: dict[str, Any]) -> float | None:
     return None
 
 
-def _parse_omp_ndjson(stdout: str) -> tuple[str, int | None, int | None, float | None, str | None]:
+def _parse_omp_ndjson(stdout: str) -> tuple[str, int | None, int | None, float | None, str | None, bool]:
     final_text = ""
     total_in: int | None = None
     total_out: int | None = None
     total_cost: float | None = None
     last_error: str | None = None
+    saw_assistant_message = False
 
     for raw_line in stdout.splitlines():
         line = raw_line.strip()
@@ -671,24 +672,25 @@ def _parse_omp_ndjson(stdout: str) -> tuple[str, int | None, int | None, float |
         if msg.get("role") != "assistant":
             continue
 
+        saw_assistant_message = True
         content = msg.get("content")
-        msg_text = ""
         if isinstance(content, list):
             parts = [
                 block["text"]
                 for block in content
                 if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
             ]
-            msg_text = "".join(parts)
-            final_text = msg_text
+            final_text = "".join(parts)
         elif isinstance(content, str):
-            msg_text = content
-            final_text = msg_text
+            final_text = content
 
         err_val = msg.get("errorMessage")
+        stop_reason = msg.get("stopReason")
         if isinstance(err_val, str) and err_val.strip():
             last_error = err_val.strip()
-        elif msg_text.strip():
+        elif stop_reason == "error":
+            last_error = last_error or "assistant message stopped with error"
+        else:
             last_error = None
 
         usage_dict = msg.get("usage") if isinstance(msg.get("usage"), dict) else event.get("usage")
@@ -703,7 +705,7 @@ def _parse_omp_ndjson(stdout: str) -> tuple[str, int | None, int | None, float |
             if cost_val is not None:
                 total_cost = (total_cost or 0.0) + cost_val
 
-    return final_text, total_in, total_out, total_cost, last_error
+    return final_text, total_in, total_out, total_cost, last_error, saw_assistant_message
 
 
 class OmpCliLLM:
@@ -797,9 +799,12 @@ class OmpCliLLM:
                 detail = (stderr or stdout or "").strip()[-500:]
                 raise RuntimeError(f"omp CLI exited with code {proc.returncode}: {detail}")
 
-        text, in_tok, out_tok, total_cost, error_msg = _parse_omp_ndjson(stdout)
-        if not text.strip() and error_msg:
+        text, in_tok, out_tok, total_cost, error_msg, saw_assistant_message = _parse_omp_ndjson(stdout)
+        if error_msg:
             raise RuntimeError(f"omp CLI returned error for {self.model_id}: {error_msg}")
+        if not saw_assistant_message:
+            detail = stdout.strip()[-500:]
+            raise RuntimeError(f"omp CLI produced no assistant message_end event for {self.model_id}: {detail}")
         if total_cost is None:
             total_cost = _estimate_cost(in_tok, out_tok, self.cost_per_1m_in, self.cost_per_1m_out)
         return text, in_tok, out_tok, total_cost, elapsed

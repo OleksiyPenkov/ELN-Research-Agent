@@ -221,6 +221,103 @@ def test_omp_cli_llm_handles_timeout_and_non_json_output(tmp_path: Path):
     with pytest.raises(RuntimeError, match="rate limit exceeded"):
         err_event_llm.complete_json("ping", {"type": "object"})
 
+    malformed_ndjson_shim = tmp_path / "malformed_ndjson_omp.py"
+    malformed_ndjson_shim.write_text(
+        "\n".join(
+            [
+                "import sys",
+                "sys.stdout.write('plain text without ndjson\\n{\"type\": \"message_end\", \"truncated\"\\n')",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    malformed_llm = OmpCliLLM(
+        model_id="deepseek/deepseek-flash",
+        omp_bin=[sys.executable, str(malformed_ndjson_shim)],
+    )
+    with pytest.raises(RuntimeError, match="no assistant message_end"):
+        malformed_llm.complete_tools(
+            [{"role": "user", "content": "ping"}],
+            tools=[{"name": "list_items", "description": "List items", "input_schema": {"type": "object"}}],
+        )
+    with pytest.raises(RuntimeError, match="no assistant message_end"):
+        malformed_llm.complete_json("ping", {"type": "object"})
+
+    partial_err_shim = tmp_path / "partial_err_omp.py"
+    partial_err_shim.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "ev = {'type': 'message_end', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'partial output'}], 'errorMessage': 'stream interrupted', 'stopReason': 'error'}}",
+                "sys.stdout.write(json.dumps(ev) + '\\n')",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    partial_err_llm = OmpCliLLM(
+        model_id="deepseek/deepseek-flash",
+        omp_bin=[sys.executable, str(partial_err_shim)],
+    )
+    with pytest.raises(RuntimeError, match="stream interrupted"):
+        partial_err_llm.complete_tools([{"role": "user", "content": "ping"}], tools=[])
+
+    trailing_err_shim = tmp_path / "trailing_err_omp.py"
+    trailing_err_shim.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "ev1 = {'type': 'message_end', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': '{\"ok\": true}'}], 'stopReason': 'stop'}}",
+                "ev2 = {'type': 'error', 'message': 'post-turn failure'}",
+                "sys.stdout.write(json.dumps(ev1) + '\\n' + json.dumps(ev2) + '\\n')",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    trailing_err_llm = OmpCliLLM(
+        model_id="deepseek/deepseek-flash",
+        omp_bin=[sys.executable, str(trailing_err_shim)],
+    )
+    with pytest.raises(RuntimeError, match="post-turn failure"):
+        trailing_err_llm.complete_json("ping", {"type": "object"})
+
+    stop_err_shim = tmp_path / "stop_err_omp.py"
+    stop_err_shim.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "ev1 = {'type': 'error', 'message': 'upstream failure'}",
+                "ev2 = {'type': 'message_end', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'partial'}], 'stopReason': 'error'}}",
+                "sys.stdout.write(json.dumps(ev1) + '\\n' + json.dumps(ev2) + '\\n')",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    stop_err_llm = OmpCliLLM(
+        model_id="deepseek/deepseek-flash",
+        omp_bin=[sys.executable, str(stop_err_shim)],
+    )
+    with pytest.raises(RuntimeError, match="upstream failure"):
+        stop_err_llm.complete_tools([{"role": "user", "content": "ping"}], tools=[])
+
+    recovered_shim = tmp_path / "recovered_omp.py"
+    recovered_shim.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "ev1 = {'type': 'error', 'message': 'transient error'}",
+                "ev2 = {'type': 'message_end', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': '{\"recovered\": true}'}], 'stopReason': 'stop', 'usage': {'input': 10, 'output': 5}}}",
+                "sys.stdout.write(json.dumps(ev1) + '\\n' + json.dumps(ev2) + '\\n')",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    recovered_llm = OmpCliLLM(
+        model_id="deepseek/deepseek-flash",
+        omp_bin=[sys.executable, str(recovered_shim)],
+    )
+    recovered_out, _ = recovered_llm.complete_json("ping", {"type": "object"})
+    assert recovered_out == {"recovered": True}
+
     pid_file = tmp_path / "sleep.pid"
     sleep_shim = tmp_path / "sleep_omp.py"
     sleep_shim.write_text(
