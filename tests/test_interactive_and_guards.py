@@ -562,3 +562,187 @@ def test_guards_edge_cases_bare_ref_period_and_mixed_clause_contradiction():
     assert rep_mixed.false_contradictions
 
 
+def test_numeric_guard_checks_subheadings_and_evidence_table_but_skips_scope():
+    evidence = [
+        EvidenceRecord(
+            ref="[eln:value/101]",
+            item_id=61,
+            quantity_key="hardness",
+            value=24.5,
+            unit="GPa",
+            tolerance=0.8,
+            material="TiAlN",
+            substrate="sapphire",
+            underlayer=None,
+            sputter_mode=None,
+            thickness_definition=None,
+            conditions={},
+            source_kind="TEST_RESULT",
+        )
+    ]
+
+    draft_with_subheading = (
+        "## Direct Answer\n\n"
+        "### Sapphire Summary\n"
+        "TiAlN hardness was 99.4 GPa [eln:value/101].\n\n"
+        "## Evidence & Provenance Table\n\n"
+        "| Ref | Value |\n"
+        "|---|---|\n"
+        "| [eln:value/101] | 88.7 GPa |\n\n"
+        "## Scope & Limitations\n\n"
+        "- Limited to project 15 across 3 batches.\n"
+    )
+    rep = verify_synthesis(draft_with_subheading, evidence, [], [], {"[eln:value/101]", "[eln:item/61]"})
+    assert not rep.ok
+    assert "99.4" in rep.ungrounded_numbers
+    assert "88.7" in rep.ungrounded_numbers
+    assert "15" not in rep.ungrounded_numbers
+    assert "3" not in rep.ungrounded_numbers
+
+    clean_draft = (
+        "## Direct Answer\n\n"
+        "### Sapphire Summary\n"
+        "TiAlN hardness was 24.5 ± 0.8 GPa [eln:value/101].\n\n"
+        "## Evidence Table\n\n"
+        "| Ref | Value |\n"
+        "|---|---|\n"
+        "| [eln:value/101] | 24.5 GPa |\n\n"
+        "## Scope & Limitations\n\n"
+        "- Limited to project 15.\n"
+    )
+    rep_clean = verify_synthesis(clean_draft, evidence, [], [], {"[eln:value/101]", "[eln:item/61]"})
+    assert rep_clean.ok, f"Expected clean report, got: {rep_clean}"
+
+
+def test_cof_linear_slope_reciprocal_unit_deterministic_fallback_passes():
+    ontology = load_ontology()
+    proj = HarvestedProject(
+        project_id=30,
+        project_title="Tribology Study",
+        items=[
+            {
+                "id": 81,
+                "project_id": 30,
+                "title": "DLC coating annealed at 200 C",
+                "description": "DLC specimen on steel substrate annealed at 200 C.",
+                "material": "DLC",
+            },
+            {
+                "id": 82,
+                "project_id": 30,
+                "title": "DLC coating annealed at 400 C",
+                "description": "DLC specimen on steel substrate annealed at 400 C.",
+                "material": "DLC",
+            },
+        ],
+        values_by_item={
+            81: [{"id": 301, "item_id": 81, "value_type": "COF", "rec_type": "TEST_RESULT", "value": 0.25, "units": ""}],
+            82: [{"id": 302, "item_id": 82, "value_type": "COF", "rec_type": "TEST_RESULT", "value": 0.15, "units": ""}],
+        },
+        series=[],
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="cof123",
+    )
+    gateway = _FakeElnGateway([proj])
+    stubborn_llm = ScriptedLLM(
+        [
+            {"direct_answer": "COF was 9.99 [eln:item/99999].", "evidence_table_md": "", "scope_limitations_md": ""},
+            {"direct_answer": "COF was 8.88 [eln:item/88888].", "evidence_table_md": "", "scope_limitations_md": ""},
+        ]
+    )
+
+    res = run_interactive_v2(
+        question="How does DLC COF trend with annealing temperature?",
+        project_id=30,
+        llm=stubborn_llm,
+        gateway=gateway,
+        zotero=None,
+        ontology=ontology,
+        guarded=True,
+        student_blind=False,
+    )
+    assert any(m.op == "linear_slope" and m.unit == "1/C" for m in res.derived)
+    assert "1/C" in res.direct_answer
+    assert res.guard_report.ok is True, f"Deterministic fallback failed guard: {res.guard_report}"
+
+
+def test_stage1_multilayer_period_does_not_leak_into_conditions():
+    ontology = load_ontology()
+    proj = HarvestedProject(
+        project_id=40,
+        project_title="Mo/Si Mirrors",
+        items=[
+            {
+                "id": 91,
+                "project_id": 40,
+                "title": "Mo/Si mirror run A, period 69.5 Å",
+                "description": "Mo/Si multilayer specimen deposited in DC_B mode with period 69.5 Å.",
+                "material": "Mo/Si",
+            },
+            {
+                "id": 92,
+                "project_id": 40,
+                "title": "Mo/Si mirror run B, period 75.0 Å",
+                "description": "Mo/Si multilayer specimen deposited in DC_B mode with period 75.0 Å.",
+                "material": "Mo/Si",
+            },
+        ],
+        values_by_item={
+            91: [{"id": 401, "item_id": 91, "value_type": "Period", "rec_type": "TEST_RESULT", "value": 69.5, "units": "Å"}],
+            92: [{"id": 402, "item_id": 92, "value_type": "Period", "rec_type": "TEST_RESULT", "value": 75.0, "units": "Å"}],
+        },
+        series=[],
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="mosi40",
+    )
+    gateway = _FakeElnGateway([proj])
+    llm = ScriptedLLM(
+        [
+            {
+                "direct_answer": (
+                    "Mo/Si period was 69.5 Å [eln:value/401] and 75.0 Å [eln:value/402], "
+                    "which is a comparable conflict with a gap of 5.5 Å."
+                ),
+                "evidence_table_md": "",
+                "scope_limitations_md": "- Both runs use DC_B mode on default glass substrates.",
+            }
+        ]
+    )
+
+    res = run_interactive_v2(
+        question="Compare Mo/Si periods between runs A and B.",
+        project_id=40,
+        llm=llm,
+        gateway=gateway,
+        zotero=None,
+        ontology=ontology,
+        guarded=True,
+        student_blind=False,
+    )
+    assert len(res.evidence) == 2
+    assert all("multilayer_period" not in rec.conditions for rec in res.evidence)
+    assert len(res.pairs) == 1
+    assert res.pairs[0].status == "comparable_conflict"
+    assert res.pairs[0].numeric_gap == pytest.approx(5.5)
+    assert res.guard_report.ok is True
+
+
+def test_bare_path_and_uri_prefixes_are_detected_and_scrubbed():
+    draft = "Avoid D:\\ or C:/ or /Users/ or eln:// strings."
+    rep = verify_synthesis(draft, [], [], [], set(), student_blind=True)
+    assert not rep.ok
+    assert "D:\\" in rep.leaked_paths
+    assert "C:/" in rep.leaked_paths
+    assert "/Users/" in rep.leaked_paths
+    assert "eln://" in rep.leaked_paths
+
+    scrubbed = scrub_paths(draft)
+    assert "D:\\" not in scrubbed
+    assert "C:/" not in scrubbed
+    assert "/Users/" not in scrubbed
+    assert "eln://" not in scrubbed
+
+
+

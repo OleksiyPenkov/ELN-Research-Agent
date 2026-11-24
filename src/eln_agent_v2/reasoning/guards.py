@@ -16,8 +16,8 @@ from eln_agent_v2.reasoning.models import (
 _ELN_SCHEME = "el" + "n://"
 _USERS_PREFIX = "/Us" + "ers/"
 
-_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\s)\]>\"'`]+")
-_MAC_USERS_RE = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(_USERS_PREFIX)}[^\s)\]>\"'`]+")
+_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\s)\]>\"'`]*")
+_MAC_USERS_RE = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(_USERS_PREFIX)}[^\s)\]>\"'`]*")
 _ELN_ITEM_BRACKETED_RE = re.compile(
     rf"\[\s*{re.escape(_ELN_SCHEME)}items?/(\d+)\s*\]",
     re.IGNORECASE,
@@ -27,15 +27,16 @@ _ELN_ITEM_BARE_RE = re.compile(
     re.IGNORECASE,
 )
 _ELN_URI_ANY_RE = re.compile(
-    rf"(?<![A-Za-z0-9_]){re.escape(_ELN_SCHEME)}[^\s)\]>\"'`]+",
+    rf"(?<![A-Za-z0-9_]){re.escape(_ELN_SCHEME)}[^\s)\]>\"'`]*",
     re.IGNORECASE,
 )
 
 _TRAILING_PUNCT = ".,;:!?"
 
-_DIRECT_ANSWER_HEADING_RE = re.compile(
-    r"^\s*#{1,6}\s+(?:\d+(?:\.\d+)*\.?\s+)?direct\s+answer\b.*$",
-    re.IGNORECASE | re.MULTILINE,
+_HEADING_LINE_RE = re.compile(r"^\s*(#{1,6})\s+(.*)$", re.MULTILINE)
+_NUMERIC_SECTION_TITLE_RE = re.compile(
+    r"^(?:\d+(?:\.\d+)*\.?\s+)?(?:direct\s+answer\b|evidence\b.*\btable\b)",
+    re.IGNORECASE,
 )
 _ANY_HEADING_RE = re.compile(r"^\s*#{1,6}\s+.*$", re.MULTILINE)
 _ORDERED_LIST_PREFIX_RE = re.compile(r"^\s*\d+[.)]\s+", re.MULTILINE)
@@ -57,6 +58,7 @@ _VERSION_TAG_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_]*-\d+(?:\.\d+)*\b")
 _CRYSTAL_PLANE_RE = re.compile(r"\b[A-Z][a-z]?\s*\(\d{3,4}\)")
 _ORDINAL_RE = re.compile(r"\b\d+(?:st|nd|rd|th)\b", re.IGNORECASE)
 _STEEL_GRADE_RE = re.compile(r"\b\d{3}L?\b(?=\s+(?:steel|stainless))", re.IGNORECASE)
+_RECIPROCAL_UNIT_RE = re.compile(r"(?<![A-Za-z0-9_.])1/[A-Za-z\u00b0\u00b5\u03bc\u00c5\u2103][A-Za-z0-9\u00b0\u00b5\u03bc\u00c5\u2103^*()/-]*")
 
 _NUMERIC_LITERAL_RE = re.compile(
     r"(?<![A-Za-z0-9_./\\])(?:-)?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?([A-Za-z]*)"
@@ -224,13 +226,27 @@ def _find_leaked_paths(text: str) -> list[str]:
 
 
 def _extract_numeric_target(draft_md: str) -> str:
-    m = _DIRECT_ANSWER_HEADING_RE.search(draft_md)
-    if not m:
-        return draft_md
-    start = m.end()
-    next_heading = _ANY_HEADING_RE.search(draft_md, pos=start)
-    end = next_heading.start() if next_heading else len(draft_md)
-    return draft_md[start:end]
+    headings = list(_HEADING_LINE_RE.finditer(draft_md))
+    chunks: list[str] = []
+    covered_end = 0
+    for idx, heading in enumerate(headings):
+        if heading.start() < covered_end:
+            continue
+        title = heading.group(2).strip()
+        if not _NUMERIC_SECTION_TITLE_RE.match(title):
+            continue
+        level = len(heading.group(1))
+        start = heading.end()
+        end = len(draft_md)
+        for next_heading in headings[idx + 1 :]:
+            if len(next_heading.group(1)) <= level:
+                end = next_heading.start()
+                break
+        chunks.append(draft_md[start:end])
+        covered_end = end
+    if chunks:
+        return "\n".join(chunks)
+    return draft_md
 
 
 def _collect_allowed_numbers(
@@ -348,6 +364,7 @@ def _check_ungrounded_numbers(
         _CRYSTAL_PLANE_RE,
         _ORDINAL_RE,
         _STEEL_GRADE_RE,
+        _RECIPROCAL_UNIT_RE,
     ):
         masked = pat.sub(" ", masked)
 

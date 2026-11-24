@@ -87,14 +87,20 @@ def _extract_item_context(
     conds: dict[str, tuple[float | str, str | None]] = {}
     std_dev: float | None = None
     for attr in attrs:
-        if attr.field in top:
-            top[attr.field] = str(attr.value)
-        elif attr.field == "std_dev":
+        resolved = ontology.resolve_quantity(attr.field)
+        if resolved is None:
+            continue
+        spec = ontology.quantities[resolved]
+        if spec.role not in {"condition", "metadata"}:
+            continue
+        if resolved in top:
+            top[resolved] = str(attr.value)
+        elif resolved == "std_dev":
             num = _coerce_float(attr.value)
             if num is not None:
                 std_dev = num
         else:
-            conds[attr.field] = (attr.value, attr.unit)
+            conds[resolved] = (attr.value, attr.unit)
     return top, conds, std_dev
 
 
@@ -210,7 +216,7 @@ def _build_evidence_and_refs(
                         underlayer=merged_top["underlayer"],
                         sputter_mode=merged_top["sputter_mode"],
                         thickness_definition=merged_top["thickness_definition"],
-                        conditions=dict(merged_conds),
+                        conditions={k: val for k, val in merged_conds.items() if k != q_key},
                         source_kind=rec_type,
                         description=desc,
                     )
@@ -243,7 +249,7 @@ def _build_evidence_and_refs(
                         underlayer=merged_top["underlayer"],
                         sputter_mode=merged_top["sputter_mode"],
                         thickness_definition=merged_top["thickness_definition"],
-                        conditions=dict(merged_conds),
+                        conditions={k: val for k, val in merged_conds.items() if k != q_canon},
                         source_kind="FILE_KV",
                         description=desc,
                     )
