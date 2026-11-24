@@ -17,7 +17,7 @@ from eln_agent_v2.evaluation.stats import (
     wilcoxon_signed_rank,
 )
 from eln_agent_v2.gateway.holdout import HoldoutSpec
-from eln_agent_v2.llm import AnthropicMessagesLLM, LLMProtocol, OpenAICompatibleLLM
+from eln_agent_v2.llm import AnthropicMessagesLLM, LLMProtocol, OmpCliLLM, OpenAICompatibleLLM
 
 
 def _build_llm_from_config() -> LLMProtocol:
@@ -27,6 +27,15 @@ def _build_llm_from_config() -> LLMProtocol:
             model_id=cfg.llm_model or "claude-sonnet-5-5",
             api_key=cfg.llm_api_key,
             base_url=cfg.llm_base_url,
+            timeout=cfg.llm_timeout,
+            cost_per_1m_in=cfg.llm_cost_per_1m_in,
+            cost_per_1m_out=cfg.llm_cost_per_1m_out,
+        )
+    if cfg.llm_provider == "omp":
+        return OmpCliLLM(
+            model_id=cfg.llm_model or "deepseek/deepseek-flash",
+            omp_bin=cfg.omp_bin,
+            thinking=cfg.llm_thinking,
             timeout=cfg.llm_timeout,
             cost_per_1m_in=cfg.llm_cost_per_1m_in,
             cost_per_1m_out=cfg.llm_cost_per_1m_out,

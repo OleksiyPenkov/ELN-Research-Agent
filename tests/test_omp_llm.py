@@ -1,0 +1,297 @@
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from eln_agent_v2 import OmpCliLLM as TopLevelOmpCliLLM
+from eln_agent_v2.config import AgentConfig, load_config
+from eln_agent_v2.evaluation.cli import _build_llm_from_config
+from eln_agent_v2.llm import LLMProtocol, OmpCliLLM, ToolResponse, UsageRow
+
+
+def _is_pid_running(pid: int) -> bool:
+    if os.name == "nt":
+        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if not ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == 259
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def _write_fake_omp_shim(tmp_path: Path, log_path: Path) -> Path:
+    shim = tmp_path / "fake_omp.py"
+    shim.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "from pathlib import Path",
+                f"LOG_PATH = Path({str(log_path)!r})",
+                "argv = sys.argv[1:]",
+                "prompt_text = ''",
+                "for arg in argv:",
+                "    if arg.startswith('@'):",
+                "        prompt_text = Path(arg[1:]).read_text(encoding='utf-8')",
+                "with LOG_PATH.open('a', encoding='utf-8') as f:",
+                "    f.write(json.dumps({'argv': argv, 'prompt_text': prompt_text}) + '\\n')",
+                "if 'ping_multi_usage' in prompt_text:",
+                "    events = [",
+                "        {'type': 'message_end', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'draft'}], 'usage': {'input_tokens': 100, 'output_tokens': 20}}},",
+                "        {'type': 'message_end', 'message': {'role': 'assistant', 'content': [{'type': 'thinking', 'thinking': 'checking'}, {'type': 'text', 'text': '{\"final_ok\": true}'}], 'usage': {'prompt_tokens': 50, 'completion_tokens': 10}}},",
+                "    ]",
+                "elif 'ping_react_final' in prompt_text:",
+                "    events = [",
+                "        {'type': 'message_end', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': '{\"final\": \"Done inspecting.\"}'}], 'usage': {'input': 80, 'output': 15, 'cost': {'total': 0.0002}}}},",
+                "    ]",
+                "elif 'ping_react_tool' in prompt_text:",
+                "    events = [",
+                "        {'type': 'message_end', 'message': {'role': 'assistant', 'content': [{'type': 'thinking', 'thinking': 'need item list'}, {'type': 'text', 'text': '```json\\n{\"action\": \"list_items\", \"arguments\": {\"project_id\": 1}}\\n```'}], 'usage': {'input': 120, 'output': 30, 'cost': {'total': 0.0005}}}},",
+                "    ]",
+                "else:",
+                "    sys.stdout.write('non-json startup noise\\n')",
+                "    events = [",
+                "        {'type': 'turn_start'},",
+                "        {'type': 'message_end', 'message': {'role': 'user', 'content': [{'type': 'text', 'text': prompt_text}]}},",
+                "        {'type': 'message_end', 'message': {'role': 'assistant', 'content': [{'type': 'thinking', 'thinking': 'internal reasoning'}, {'type': 'text', 'text': '{\"status\": \"ok\", \"count\": 3}'}], 'usage': {'input': 210, 'output': 45, 'cost': {'total': 0.0012}}}},",
+                "    ]",
+                "for ev in events:",
+                "    sys.stdout.write(json.dumps(ev) + '\\n')",
+                "sys.stdout.flush()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    return shim
+
+
+def test_omp_cli_llm_parses_json_events_usage_and_react_tools(tmp_path: Path):
+    log_path = tmp_path / "omp_calls.jsonl"
+    shim = _write_fake_omp_shim(tmp_path, log_path)
+
+    llm = OmpCliLLM(
+        model_id="deepseek/deepseek-flash",
+        omp_bin=[sys.executable, str(shim)],
+        thinking="high",
+        timeout=30.0,
+        cost_per_1m_in=2.0,
+        cost_per_1m_out=6.0,
+    )
+    assert isinstance(llm, LLMProtocol)
+
+    out, usage = llm.complete_json("ping_json", {"type": "object"}, system="Be precise.")
+    assert out == {"status": "ok", "count": 3}
+    assert isinstance(usage, UsageRow)
+    assert usage.model_id == "deepseek/deepseek-flash"
+    assert usage.input_tokens == 210
+    assert usage.output_tokens == 45
+    assert usage.seconds >= 0.0
+    assert usage.estimated_cost_usd == pytest.approx(0.0012)
+    assert usage.tool_calls_requested == 0
+
+    calls = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    argv0 = calls[0]["argv"]
+    for flag in (
+        "--print",
+        "--mode",
+        "json",
+        "--no-session",
+        "--no-tools",
+        "--no-extensions",
+        "--no-skills",
+        "--no-rules",
+        "--no-context-files",
+        "--no-lsp",
+    ):
+        assert flag in argv0
+    assert argv0[argv0.index("--model") + 1] == "deepseek/deepseek-flash"
+    assert argv0[argv0.index("--thinking") + 1] == "high"
+    assert "--system-prompt" in argv0
+    assert "Be precise." in argv0[argv0.index("--system-prompt") + 1]
+    assert any(a.startswith("@") for a in argv0)
+    assert calls[0]["prompt_text"] == "ping_json"
+
+    long_sys = "S" * 6500
+    out_multi, usage_multi = llm.complete_json("ping_multi_usage", {"type": "object"}, system=long_sys)
+    assert out_multi == {"final_ok": True}
+    assert usage_multi.input_tokens == 150
+    assert usage_multi.output_tokens == 30
+    assert usage_multi.estimated_cost_usd == pytest.approx((150 * 2.0 + 30 * 6.0) / 1_000_000.0)
+
+    calls = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    assert "--system-prompt" not in calls[1]["argv"]
+    assert long_sys in calls[1]["prompt_text"]
+    assert "ping_multi_usage" in calls[1]["prompt_text"]
+
+    tools = [{"name": "list_items", "description": "List items", "input_schema": {"type": "object"}}]
+    resp1 = llm.complete_tools(
+        [{"role": "user", "content": "ping_react_tool"}],
+        tools=tools,
+        system="Use tools.",
+    )
+    assert isinstance(resp1, ToolResponse)
+    assert resp1.tool_calls == [{"id": "react_1", "name": "list_items", "arguments": {"project_id": 1}}]
+    assert resp1.usage.tool_calls_requested == 1
+    assert resp1.usage.estimated_cost_usd == pytest.approx(0.0005)
+
+    resp2 = llm.complete_tools(
+        [
+            {"role": "user", "content": "ping_react_tool"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "react_1", "name": "list_items", "arguments": {"project_id": 1}}],
+            },
+            {
+                "role": "tool",
+                "name": "list_items",
+                "tool_call_id": "react_1",
+                "content": '{"items": []}',
+            },
+            {"role": "user", "content": "ping_react_final"},
+        ],
+        tools=tools,
+        system="Use tools.",
+    )
+    assert resp2.tool_calls == []
+    assert resp2.usage.tool_calls_requested == 0
+    assert resp2.json_payload == {"final": "Done inspecting."}
+
+    calls = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    assert "[tool_result:list_items]" in calls[3]["prompt_text"]
+
+
+def test_omp_cli_llm_handles_timeout_and_non_json_output(tmp_path: Path):
+    fail_shim = tmp_path / "fail_omp.py"
+    fail_shim.write_text(
+        "\n".join(
+            [
+                "import sys",
+                "sys.stderr.write('authentication failed\\n')",
+                "sys.exit(2)",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    fail_llm = OmpCliLLM(model_id="deepseek/deepseek-flash", omp_bin=[sys.executable, str(fail_shim)])
+    with pytest.raises(RuntimeError, match="exit"):
+        fail_llm.complete_json("ping", {"type": "object"})
+
+    bad_json_shim = tmp_path / "bad_json_omp.py"
+    bad_json_shim.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "ev = {'type': 'message_end', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'not valid json at all'}], 'usage': {'input': 10, 'output': 5}}}",
+                "sys.stdout.write(json.dumps(ev) + '\\n')",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    bad_json_llm = OmpCliLLM(model_id="deepseek/deepseek-flash", omp_bin=[sys.executable, str(bad_json_shim)])
+    with pytest.raises(ValueError, match="Expected JSON object"):
+        bad_json_llm.complete_json("ping", {"type": "object"})
+
+    err_event_shim = tmp_path / "err_event_omp.py"
+    err_event_shim.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "sys.stdout.write(json.dumps({'type': 'error', 'message': 'rate limit exceeded'}) + '\\n')",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    err_event_llm = OmpCliLLM(model_id="deepseek/deepseek-flash", omp_bin=[sys.executable, str(err_event_shim)])
+    with pytest.raises(RuntimeError, match="rate limit exceeded"):
+        err_event_llm.complete_json("ping", {"type": "object"})
+
+    pid_file = tmp_path / "sleep.pid"
+    sleep_shim = tmp_path / "sleep_omp.py"
+    sleep_shim.write_text(
+        "\n".join(
+            [
+                "import os, time",
+                "from pathlib import Path",
+                f"Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8')",
+                "time.sleep(30)",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    slow_llm = OmpCliLLM(
+        model_id="deepseek/deepseek-flash",
+        omp_bin=[sys.executable, str(sleep_shim)],
+        timeout=0.3,
+    )
+    with pytest.raises((TimeoutError, subprocess.TimeoutExpired)):
+        slow_llm.complete_json("ping", {"type": "object"})
+
+    assert pid_file.is_file()
+    child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+    deadline = time.monotonic() + 2.0
+    while _is_pid_running(child_pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _is_pid_running(child_pid)
+
+
+def test_config_and_cli_load_omp_provider(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    assert TopLevelOmpCliLLM is OmpCliLLM
+    default_cfg = AgentConfig()
+    assert default_cfg.omp_bin == "omp"
+    assert default_cfg.llm_thinking == ""
+
+    spaced_dir = tmp_path / "OMP Suite"
+    spaced_dir.mkdir()
+    spaced_exe = spaced_dir / "omp.exe"
+    spaced_exe.write_text("", encoding="utf-8")
+
+    cfg = load_config(
+        {
+            "ELN_AGENT_LLM_PROVIDER": "omp",
+            "ELN_AGENT_LLM_MODEL": "Qwen/Strata",
+            "ELN_AGENT_OMP_BIN": f'"{spaced_exe}"',
+            "ELN_AGENT_THINKING": "medium",
+            "ELN_AGENT_LLM_TIMEOUT": "240",
+            "ELN_AGENT_COST_PER_1M_IN": "0.5",
+            "ELN_AGENT_COST_PER_1M_OUT": "1.5",
+        }
+    )
+    assert cfg.llm_provider == "omp"
+    assert cfg.llm_model == "Qwen/Strata"
+    assert cfg.omp_bin == str(spaced_exe)
+    assert cfg.llm_thinking == "medium"
+    assert cfg.llm_timeout == 240.0
+
+    monkeypatch.setenv("ELN_AGENT_LLM_PROVIDER", "omp")
+    monkeypatch.setenv("ELN_AGENT_LLM_MODEL", "deepseek/deepseek-flash")
+    monkeypatch.setenv("ELN_AGENT_OMP_BIN", f'"{spaced_exe}"')
+    monkeypatch.setenv("ELN_AGENT_THINKING", "low")
+    monkeypatch.setenv("ELN_AGENT_LLM_TIMEOUT", "180")
+    monkeypatch.setenv("ELN_AGENT_COST_PER_1M_IN", "0.25")
+    monkeypatch.setenv("ELN_AGENT_COST_PER_1M_OUT", "0.75")
+
+    llm = _build_llm_from_config()
+    assert isinstance(llm, OmpCliLLM)
+    assert llm.model_id == "deepseek/deepseek-flash"
+    assert llm.omp_bin == str(spaced_exe)
+    assert llm.thinking == "low"
+    assert llm.timeout == 180.0
+    assert llm.cost_per_1m_in == 0.25
+    assert llm.cost_per_1m_out == 0.75
+    assert llm._command_prefix() == [str(spaced_exe)]

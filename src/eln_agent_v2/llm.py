@@ -1,13 +1,19 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+import tempfile
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 import httpx
+
+from eln_agent_v2.config import _parse_command
 
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
 
@@ -593,3 +599,258 @@ class ScriptedLLM:
                 usage=UsageRow(self.model_id, 0, 0, elapsed, 0.0, 0),
             )
         raise TypeError(f"Unsupported ScriptedLLM complete_tools output: {type(out).__name__}")
+
+
+_OMP_CLI_FLAGS: tuple[str, ...] = (
+    "--print",
+    "--mode",
+    "json",
+    "--no-session",
+    "--no-tools",
+    "--no-extensions",
+    "--no-skills",
+    "--no-rules",
+    "--no-context-files",
+    "--no-lsp",
+)
+_OMP_SYSTEM_PROMPT_ARGV_LIMIT = 6000
+
+
+def _first_int(mapping: dict[str, Any], keys: tuple[str, ...]) -> int | None:
+    for key in keys:
+        val = mapping.get(key)
+        if val is not None and not isinstance(val, bool):
+            try:
+                return int(val)
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def _extract_omp_cost(usage_dict: dict[str, Any]) -> float | None:
+    cost = usage_dict.get("cost")
+    if isinstance(cost, dict):
+        total = cost.get("total")
+        if total is not None and not isinstance(total, bool):
+            try:
+                return float(total)
+            except (TypeError, ValueError):
+                return None
+    elif isinstance(cost, (int, float)) and not isinstance(cost, bool):
+        return float(cost)
+    return None
+
+
+def _parse_omp_ndjson(stdout: str) -> tuple[str, int | None, int | None, float | None, str | None]:
+    final_text = ""
+    total_in: int | None = None
+    total_out: int | None = None
+    total_cost: float | None = None
+    last_error: str | None = None
+
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("type") == "error":
+            err_top = event.get("error") or event.get("message")
+            if isinstance(err_top, dict):
+                err_top = err_top.get("message") or json.dumps(err_top, ensure_ascii=False)
+            if isinstance(err_top, str) and err_top.strip():
+                last_error = err_top.strip()
+            continue
+        if event.get("type") != "message_end":
+            continue
+        msg = event.get("message") if isinstance(event.get("message"), dict) else event
+        if msg.get("role") != "assistant":
+            continue
+
+        content = msg.get("content")
+        msg_text = ""
+        if isinstance(content, list):
+            parts = [
+                block["text"]
+                for block in content
+                if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+            ]
+            msg_text = "".join(parts)
+            final_text = msg_text
+        elif isinstance(content, str):
+            msg_text = content
+            final_text = msg_text
+
+        err_val = msg.get("errorMessage")
+        if isinstance(err_val, str) and err_val.strip():
+            last_error = err_val.strip()
+        elif msg_text.strip():
+            last_error = None
+
+        usage_dict = msg.get("usage") if isinstance(msg.get("usage"), dict) else event.get("usage")
+        if isinstance(usage_dict, dict):
+            in_tok = _first_int(usage_dict, ("input", "input_tokens", "prompt_tokens"))
+            out_tok = _first_int(usage_dict, ("output", "output_tokens", "completion_tokens"))
+            cost_val = _extract_omp_cost(usage_dict)
+            if in_tok is not None:
+                total_in = (total_in or 0) + in_tok
+            if out_tok is not None:
+                total_out = (total_out or 0) + out_tok
+            if cost_val is not None:
+                total_cost = (total_cost or 0.0) + cost_val
+
+    return final_text, total_in, total_out, total_cost, last_error
+
+
+class OmpCliLLM:
+    def __init__(
+        self,
+        model_id: str,
+        omp_bin: str | Sequence[str] = "omp",
+        thinking: str = "",
+        timeout: float = 180.0,
+        cost_per_1m_in: float = 0.0,
+        cost_per_1m_out: float = 0.0,
+    ):
+        self.model_id = model_id
+        if isinstance(omp_bin, (bytes, bytearray)):
+            raise TypeError("omp_bin must be a str or sequence of str")
+        self.omp_bin: str | list[str] = omp_bin if isinstance(omp_bin, str) else [str(p) for p in omp_bin]
+        self.thinking = thinking.strip() if isinstance(thinking, str) else ""
+        self.timeout = timeout
+        self.cost_per_1m_in = cost_per_1m_in
+        self.cost_per_1m_out = cost_per_1m_out
+
+    def _command_prefix(self) -> list[str]:
+        if isinstance(self.omp_bin, str):
+            stripped = self.omp_bin.strip()
+            if not stripped:
+                raise ValueError("omp_bin must not be empty")
+            if stripped.startswith("[") or '"' in stripped or "'" in stripped:
+                cmd = list(_parse_command(stripped))
+            elif Path(stripped).is_file() or (
+                os.name == "nt"
+                and stripped.lower().endswith((".exe", ".cmd", ".bat"))
+                and " -" not in stripped
+            ):
+                cmd = [stripped]
+            else:
+                cmd = list(_parse_command(stripped))
+        else:
+            cmd = [str(part) for part in self.omp_bin if str(part)]
+        if not cmd:
+            raise ValueError("omp_bin must not be empty")
+        return cmd
+
+    def _run_omp(self, user_prompt: str, system: str | None) -> tuple[str, int | None, int | None, float | None, float]:
+        prefix = self._command_prefix()
+        with tempfile.TemporaryDirectory(prefix="eln_omp_") as tmp_dir:
+            prompt_path = Path(tmp_dir) / "prompt.md"
+            argv = [*prefix, *_OMP_CLI_FLAGS]
+            if self.model_id:
+                argv.extend(["--model", self.model_id])
+            if self.thinking:
+                argv.extend(["--thinking", self.thinking])
+
+            prompt_body = user_prompt
+            if system:
+                if len(system) <= _OMP_SYSTEM_PROMPT_ARGV_LIMIT:
+                    argv.extend(["--system-prompt", system])
+                else:
+                    prompt_body = f"System instructions:\n{system}\n\n{user_prompt}"
+
+            prompt_path.write_text(prompt_body, encoding="utf-8")
+            argv.append(f"@{prompt_path}")
+
+            t0 = time.monotonic()
+            try:
+                proc = subprocess.Popen(
+                    argv,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+            except OSError as exc:
+                raise RuntimeError(f"Failed to launch omp CLI {prefix[0]!r}: {exc}") from exc
+
+            try:
+                stdout, stderr = proc.communicate(timeout=self.timeout)
+            except subprocess.TimeoutExpired as exc:
+                proc.kill()
+                proc.communicate()
+                raise TimeoutError(f"omp CLI timed out after {self.timeout}s") from exc
+            except BaseException:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.communicate()
+                raise
+
+            elapsed = time.monotonic() - t0
+            if proc.returncode != 0:
+                detail = (stderr or stdout or "").strip()[-500:]
+                raise RuntimeError(f"omp CLI exited with code {proc.returncode}: {detail}")
+
+        text, in_tok, out_tok, total_cost, error_msg = _parse_omp_ndjson(stdout)
+        if not text.strip() and error_msg:
+            raise RuntimeError(f"omp CLI returned error for {self.model_id}: {error_msg}")
+        if total_cost is None:
+            total_cost = _estimate_cost(in_tok, out_tok, self.cost_per_1m_in, self.cost_per_1m_out)
+        return text, in_tok, out_tok, total_cost, elapsed
+
+    def complete_json(
+        self,
+        prompt: str,
+        schema: dict,
+        system: str | None = None,
+        seed: int | None = None,
+    ) -> tuple[dict, UsageRow]:
+        schema_note = f"Respond strictly with a JSON object matching this schema:\n{json.dumps(schema)}"
+        sys_text = f"{system}\n\n{schema_note}" if system else schema_note
+        text, in_tok, out_tok, total_cost, elapsed = self._run_omp(prompt, sys_text)
+        parsed = _parse_json_object(text)
+        if parsed is None:
+            raise ValueError(f"Expected JSON object from {self.model_id}, got: {text[:200]!r}")
+        usage = UsageRow(
+            model_id=self.model_id,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            seconds=elapsed,
+            estimated_cost_usd=total_cost,
+            tool_calls_requested=0,
+        )
+        return parsed, usage
+
+    def complete_tools(
+        self,
+        messages: list[dict],
+        tools: list[dict],
+        system: str | None = None,
+        seed: int | None = None,
+    ) -> ToolResponse:
+        sys_prompt = _react_system_prompt(system, tools)
+        react_messages = _openai_messages_for_react(messages, sys_prompt)
+        effective_system = str(react_messages[0].get("content") or "")
+        transcript = "\n\n".join(
+            f"[{msg.get('role', 'user')}]\n{msg.get('content', '')}"
+            for msg in react_messages[1:]
+        )
+        text, in_tok, out_tok, total_cost, elapsed = self._run_omp(transcript, effective_system)
+        json_payload = _parse_json_object(text)
+        allowed_names = {_to_anthropic_tool(t)["name"] for t in tools}
+        tool_calls = _extract_react_tool_calls(json_payload, allowed_tool_names=allowed_names)
+        usage = UsageRow(
+            model_id=self.model_id,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            seconds=elapsed,
+            estimated_cost_usd=total_cost,
+            tool_calls_requested=len(tool_calls),
+        )
+        return ToolResponse(text=text, json_payload=json_payload, tool_calls=tool_calls, usage=usage)

@@ -225,6 +225,14 @@ def _make_discovery_scripted_llm(arm: str) -> ScriptedLLM:
     return ScriptedLLM([proposal_obj])
 
 
+@pytest.mark.skipif(
+    not (
+        os.environ.get("ELN_COMMUNITY_MCP_EXE", "").strip()
+        and os.environ.get("ELN_COMMUNITY_PLUGINS", "").strip()
+        and os.environ.get("ELN_V1_SRC", "").strip()
+    ),
+    reason="ELN_COMMUNITY_MCP_EXE, ELN_COMMUNITY_PLUGINS, and ELN_V1_SRC must all be configured",
+)
 def test_all_six_arms_execute_via_masking_proxy_with_zero_leakage(tmp_path: Path):
     assert ARMS == (
         "B0_semantic",

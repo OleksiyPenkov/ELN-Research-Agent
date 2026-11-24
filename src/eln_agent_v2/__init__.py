@@ -4,6 +4,7 @@ from eln_agent_v2.config import AgentConfig, load_config
 from eln_agent_v2.llm import (
     AnthropicMessagesLLM,
     LLMProtocol,
+    OmpCliLLM,
     OpenAICompatibleLLM,
     ScriptedLLM,
     ToolResponse,
@@ -24,6 +25,7 @@ __all__ = [
     "CallRecord",
     "LLMProtocol",
     "MCPError",
+    "OmpCliLLM",
     "OpenAICompatibleLLM",
     "ScriptedLLM",
     "StdioMCP",

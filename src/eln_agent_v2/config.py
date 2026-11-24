@@ -29,6 +29,8 @@ class AgentConfig:
     mcp_timeout: float = 120.0
     mcp_max_response_chars: int = 400_000
     data_dir: Path | None = None
+    omp_bin: str = "omp"
+    llm_thinking: str = ""
 
 
 def _parse_bool(raw: str | None, default: bool) -> bool:
@@ -84,6 +86,8 @@ def load_config(env: Mapping[str, str] | None = None) -> AgentConfig:
     plugins_raw = src.get("ELN_COMMUNITY_PLUGINS", "").strip()
     v1_src_raw = src.get("ELN_V1_SRC", "").strip()
     data_dir_raw = src.get("ELN_AGENT_DATA_DIR", "").strip()
+    omp_bin = _unwrap_quotes(src.get("ELN_AGENT_OMP_BIN", "").strip()) or "omp"
+    llm_thinking = src.get("ELN_AGENT_THINKING", "").strip()
     return AgentConfig(
         llm_provider=provider,
         llm_base_url=base_url,
@@ -101,4 +105,6 @@ def load_config(env: Mapping[str, str] | None = None) -> AgentConfig:
         mcp_timeout=float(src.get("ELN_AGENT_MCP_TIMEOUT", "120.0")),
         mcp_max_response_chars=int(src.get("ELN_AGENT_MCP_MAX_RESPONSE_CHARS", "400000")),
         data_dir=Path(_unwrap_quotes(data_dir_raw)) if data_dir_raw else None,
+        omp_bin=omp_bin,
+        llm_thinking=llm_thinking,
     )
