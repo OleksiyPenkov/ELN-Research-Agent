@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 
 @dataclass(frozen=True)
@@ -50,3 +50,15 @@ class GuardReport:
     hallucinated_citations: list[str]
     false_contradictions: list[str]
     leaked_paths: list[str]
+
+
+@dataclass(frozen=True)
+class HypothesisProposal:
+    statement: str
+    mechanism: str
+    supporting_eln_ids: list[str]
+    literature_anchors: list[dict[str, Any]]
+    confounders_and_controls: list[str]
+    predicted_direction_or_range: str
+    falsification_criterion: str
+    rejected_reason: str | None = None

@@ -1,0 +1,726 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from eln_agent_v2.gateway.eln_gateway import ElnGateway, HarvestedProject
+from eln_agent_v2.llm import ScriptedLLM, UsageRow
+from eln_agent_v2.mcp_client import WRITE_TOOLS, MCPError
+from eln_agent_v2.ontology import load_ontology
+from eln_agent_v2.reasoning import HypothesisProposal
+from eln_agent_v2.workflows import DiscoveryV2Result, run_discovery_v2
+from eln_agent_v2.workflows.autonomous import HypothesisProposal as AutonomousHypothesisProposal
+
+
+class _FakeElnGateway:
+    def __init__(self, project: HarvestedProject):
+        self._project = project
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def harvest_project(self, project_id: int) -> HarvestedProject:
+        self.calls.append(("harvest_project", {"project_id": project_id}))
+        assert int(project_id) == self._project.project_id
+        return self._project
+
+    @staticmethod
+    def resolve_material(item: dict[str, Any], parent: dict[str, Any] | None = None) -> str:
+        return str(item.get("material") or (parent.get("material") if parent else None) or "unspecified")
+
+
+class _FakeZoteroGateway:
+    def __init__(
+        self,
+        hits: list[dict[str, Any]],
+        metadata_by_key: dict[str, dict[str, Any]] | None = None,
+        fulltext_by_key: dict[str, str] | None = None,
+        notes_by_key: dict[str, list[dict[str, Any]]] | None = None,
+        fail_detail_calls: bool = False,
+    ):
+        self._hits = hits
+        self._metadata = metadata_by_key or {}
+        self._fulltext = fulltext_by_key or {}
+        self._notes = notes_by_key or {}
+        self._fail_detail_calls = fail_detail_calls
+        self.calls: list[tuple[str, Any]] = []
+
+    def search(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
+        self.calls.append(("search", query))
+        return list(self._hits[:limit])
+
+    def metadata(self, item_key: str) -> dict[str, Any]:
+        self.calls.append(("metadata", item_key))
+        if self._fail_detail_calls:
+            raise MCPError("zotero_get_item_metadata", "metadata unavailable")
+        return dict(self._metadata.get(item_key, {}))
+
+    def fulltext(self, item_key: str) -> str:
+        self.calls.append(("fulltext", item_key))
+        if self._fail_detail_calls:
+            raise MCPError("zotero_get_item_fulltext", "fulltext unavailable")
+        return self._fulltext.get(item_key, "")
+
+    def notes(self, item_key: str) -> list[dict[str, Any]]:
+        self.calls.append(("notes", item_key))
+        if self._fail_detail_calls:
+            raise MCPError("zotero_get_notes", "notes unavailable")
+        return list(self._notes.get(item_key, []))
+
+
+class _RecordingMCP:
+    def __init__(self, responses: dict[str, Any]):
+        self._responses = responses
+        self.called_tools: list[str] = []
+
+    def list_tools(self) -> list[dict[str, Any]]:
+        return [{"name": name} for name in self._responses]
+
+    def call(self, name: str, **kwargs: Any) -> Any:
+        self.called_tools.append(name)
+        resp = self._responses.get(name)
+        if callable(resp):
+            return resp(**kwargs)
+        return resp
+
+
+def _multi_source_project() -> HarvestedProject:
+    items = [
+        {
+            "id": 61,
+            "project_id": 15,
+            "title": "TiAlN coating on sapphire run A",
+            "description": "TiAlN specimen on sapphire substrate with 50 nm Cr underlayer, 5 mN load, 500 C anneal.",
+            "notes": ["Post-anneal XRD showed single-phase cubic TiAlN without delamination."],
+            "material": "TiAlN",
+            "tags": ["material:TiAlN"],
+        },
+        {
+            "id": 62,
+            "project_id": 15,
+            "title": "TiAlN coating on steel run B",
+            "description": "TiAlN specimen on stainless steel substrate, no underlayer, 5 mN load, 500 C anneal.",
+            "notes": ["Indentation curves showed mild substrate compliance effect on steel."],
+            "material": "TiAlN",
+            "tags": ["material:TiAlN"],
+        },
+        {
+            "id": 63,
+            "project_id": 15,
+            "title": "TiAlN repeat on sapphire run C",
+            "description": "TiAlN specimen on sapphire substrate with 50 nm Cr underlayer, 5 mN load, 500 C anneal.",
+            "entries": [{"text": "Unknown-source log note confirming 50 nm Cr interlayer continuity."}],
+            "material": "TiAlN",
+            "tags": ["material:TiAlN"],
+        },
+    ]
+    values_by_item = {
+        61: [
+            {"id": 101, "item_id": 61, "value_type": "Hardness", "rec_type": "TEST_RESULT", "value": 24.5, "units": "GPa", "tolerance": 0.8},
+            {"id": 111, "item_id": 61, "value_type": "Anneal Temperature", "rec_type": "PROCESS", "value": 500.0, "units": "C"},
+        ],
+        62: [
+            {"id": 102, "item_id": 62, "value_type": "Hardness", "rec_type": "Unknown", "value": 18.2, "units": "GPa", "tolerance": 0.6},
+            {"id": 112, "item_id": 62, "value_type": "Coating Thickness", "rec_type": "SPEC", "value": 2.0, "units": "um"},
+        ],
+        63: [
+            {"id": 103, "item_id": 63, "value_type": "Hardness", "rec_type": "TEST_RESULT", "value": 25.1, "units": "GPa", "tolerance": 0.7},
+        ],
+    }
+    series = [
+        {
+            "id": 301,
+            "title": "TiAlN Anneal Matrix",
+            "description": "Systematic anneal temperature sweep on sapphire specimens with 50 nm Cr underlayer.",
+            "factors": {"anneal_temperature": [400, 500, 600]},
+            "fixed_conditions": {"substrate": "sapphire", "underlayer": "50 nm Cr", "indentation_load": "5 mN"},
+            "table": {
+                "rows": [
+                    {"anneal_temperature": 400, "item_id": None, "status": "planned"},
+                    {"anneal_temperature": 500, "item_id": 61, "status": "completed", "hardness": 24.5},
+                    {"anneal_temperature": 600, "item_id": None, "status": "missing"},
+                ]
+            },
+        }
+    ]
+    hypotheses = [
+        {
+            "id": 401,
+            "statement": "Cr underlayer improves TiAlN adhesion on sapphire at 500 C.",
+            "status": "Supported",
+            "conclusion": "Supported across two sapphire replicates with 50 nm Cr underlayer.",
+        }
+    ]
+    file_kv = {
+        61: [{"file_id": 501, "key": "Young's Modulus", "value": 380.0, "units": "GPa"}],
+    }
+    return HarvestedProject(
+        project_id=15,
+        project_title="TiAlN Thermal Stability Study",
+        items=items,
+        values_by_item=values_by_item,
+        series=series,
+        hypotheses=hypotheses,
+        file_kv=file_kv,
+        holdout_hash="ad10hash",
+    )
+
+
+def _sample_zotero() -> _FakeZoteroGateway:
+    return _FakeZoteroGateway(
+        hits=[
+            {
+                "key": "ZOT901",
+                "title": "Spinodal decomposition in cubic TiAlN coatings",
+                "year": 2023,
+                "authors": ["J. Doe"],
+            }
+        ],
+        metadata_by_key={
+            "ZOT901": {
+                "key": "ZOT901",
+                "title": "Spinodal decomposition in cubic TiAlN coatings",
+                "abstractNote": "Cubic TiAlN exhibits age hardening upon annealing at 500 C to 600 C.",
+            }
+        },
+        fulltext_by_key={
+            "ZOT901": (
+                "During post-deposition annealing, spinodal decomposition of cubic TiAlN "
+                "produces coherent TiN-rich and AlN-rich nanodomains that raise hardness "
+                "before wurtzite AlN precipitation softens the coating."
+            )
+        },
+        notes_by_key={
+            "ZOT901": [
+                {"note": "Key control: substrate compliance on steel lowers apparent indentation hardness."}
+            ]
+        },
+    )
+
+
+def test_discovery_v2_aggregates_series_hypotheses_notes_and_audits_confounders():
+    assert HypothesisProposal is AutonomousHypothesisProposal
+    ontology = load_ontology()
+    gateway = _FakeElnGateway(_multi_source_project())
+    zotero = _sample_zotero()
+
+    valid_quote = (
+        "spinodal decomposition of cubic TiAlN produces coherent TiN-rich and AlN-rich "
+        "nanodomains that raise hardness"
+    )
+    llm = ScriptedLLM(
+        [
+            (
+                {
+                    "proposals": [
+                        {
+                            "statement": (
+                                "Annealing sapphire-supported TiAlN specimens at 600 C in [eln:series/301] "
+                                "will sustain or exceed the 24.8 GPa mean hardness measured at 500 C "
+                                "([eln:value/101], [eln:value/103]) before wurtzite softening begins."
+                            ),
+                            "mechanism": (
+                                "Coherent spinodal decomposition of cubic TiAlN forms TiN-rich and AlN-rich "
+                                "nanodomains that impede dislocation motion [zotero:ZOT901], building on "
+                                "the supported adhesion baseline in [eln:hypothesis/401]."
+                            ),
+                            "supporting_eln_ids": [
+                                "[eln:item/61]",
+                                "[eln:item/63]",
+                                "[eln:series/301]",
+                                "[eln:hypothesis/401]",
+                            ],
+                            "literature_anchors": [
+                                {
+                                    "key": "ZOT901",
+                                    "quote": valid_quote,
+                                }
+                            ],
+                            "confounders_and_controls": [
+                                "Hold substrate fixed as sapphire (do not pool with stainless steel [eln:item/62]).",
+                                "Maintain the 50 nm Cr underlayer and 5 mN indentation load across all runs.",
+                            ],
+                            "predicted_direction_or_range": (
+                                "Hardness remains near or above the 24.5 GPa to 25.1 GPa range observed at 500 C."
+                            ),
+                            "falsification_criterion": (
+                                "Refuted if 600 C sapphire specimens with 50 nm Cr underlayer drop below 24.5 GPa "
+                                "at 5 mN indentation load."
+                            ),
+                        }
+                    ]
+                },
+                UsageRow("mock-ad", 320, 180, 0.25, 0.004, 0),
+            )
+        ]
+    )
+
+    res = run_discovery_v2(
+        project_id=15,
+        llm=llm,
+        gateway=gateway,
+        zotero=zotero,
+        ontology=ontology,
+        target_prompt="Identify next TiAlN annealing hypothesis",
+        max_proposals=3,
+        guarded=True,
+        student_blind=False,
+        seed=11,
+    )
+
+    assert isinstance(res, DiscoveryV2Result)
+    assert res.project_id == 15
+    assert res.clusters_scanned >= 3
+    assert res.series_scanned == 1
+    assert res.hypotheses_scanned == 1
+    assert len(res.usage) == 1
+    assert res.rejected_proposals == []
+    assert len(res.proposals) == 1
+
+    prop = res.proposals[0]
+    assert isinstance(prop, HypothesisProposal)
+    assert prop.statement
+    assert prop.mechanism
+    assert prop.supporting_eln_ids == ["[eln:item/61]", "[eln:item/63]", "[eln:series/301]", "[eln:hypothesis/401]"]
+    assert prop.literature_anchors == [{"key": "ZOT901", "quote": valid_quote}]
+    assert prop.confounders_and_controls
+    assert prop.predicted_direction_or_range
+    assert prop.falsification_criterion
+    assert prop.rejected_reason is None
+
+    assert gateway.calls == [("harvest_project", {"project_id": 15})]
+    assert llm.calls[0]["seed"] == 11
+    assert "ad-1.0" in (llm.calls[0]["system"] or "")
+
+    prompt_payload = json.loads(llm.calls[0]["prompt"])
+    assert len(prompt_payload["series"]) == 1
+    assert len(prompt_payload["hypotheses"]) == 1
+    assert any("Unknown-source log note" in json.dumps(n) for n in prompt_payload["item_notes"])
+    assert any(lit["key"] == "ZOT901" for lit in prompt_payload["literature"])
+    assert any(p["status"] == "not_comparable" for p in prompt_payload["pairs"])
+
+
+def test_discovery_v2_rejects_ungrounded_confounder_or_fabricated_gpa_claim():
+    ontology = load_ontology()
+    gateway = _FakeElnGateway(_multi_source_project())
+    zotero = _sample_zotero()
+
+    llm = ScriptedLLM(
+        [
+            {
+                "proposals": [
+                    {
+                        "statement": (
+                            "Comparing [eln:item/61] and [eln:item/62] shows TiAlN reaches ~25 GPa "
+                            "after 500 C annealing."
+                        ),
+                        "mechanism": "Annealing densifies the coating uniformly across specimens.",
+                        "supporting_eln_ids": ["[eln:item/61]", "[eln:item/62]"],
+                        "literature_anchors": [],
+                        "confounders_and_controls": ["Log ambient room humidity during nanoindentation."],
+                        "predicted_direction_or_range": "Hardness converges near ~25 GPa.",
+                        "falsification_criterion": "Refuted if repeat hardness stays below 20 GPa.",
+                    },
+                    {
+                        "statement": "TiAlN on stainless steel [eln:item/62] will achieve ~25 GPa and 99.4 GPa peak hardness.",
+                        "mechanism": "Extrapolating steel coating hardness upward at 500 C.",
+                        "supporting_eln_ids": ["[eln:item/62]"],
+                        "literature_anchors": [],
+                        "confounders_and_controls": [
+                            "Hold substrate (stainless steel) and no-underlayer stack constant.",
+                        ],
+                        "predicted_direction_or_range": "Hardness increases from 18.2 GPa to ~25 GPa.",
+                        "falsification_criterion": "Refuted if steel specimen hardness remains below 22 GPa.",
+                    },
+                    {
+                        "statement": "Sapphire TiAlN hardness stays at 24.5 GPa [eln:value/101].",
+                        "mechanism": "Literature reports a superhard 45 GPa phase [zotero:ZOT901].",
+                        "supporting_eln_ids": ["[eln:item/61]", "[eln:item/63]"],
+                        "literature_anchors": [
+                            {
+                                "key": "ZOT901",
+                                "quote": "Fabricated literature sentence claiming 45 GPa superhard TiAlN.",
+                            }
+                        ],
+                        "confounders_and_controls": [
+                            "Hold sapphire substrate and 50 nm Cr underlayer fixed.",
+                        ],
+                        "predicted_direction_or_range": "Hardness stays between 24.5 GPa and 25.1 GPa.",
+                        "falsification_criterion": "Refuted if hardness drops below 24.5 GPa.",
+                    },
+                ]
+            }
+        ]
+    )
+
+    res = run_discovery_v2(
+        project_id=15,
+        llm=llm,
+        gateway=gateway,
+        zotero=zotero,
+        ontology=ontology,
+        max_proposals=3,
+        guarded=True,
+    )
+
+    assert res.proposals == []
+    assert len(res.rejected_proposals) == 3
+    reasons = [p.rejected_reason or "" for p in res.rejected_proposals]
+    assert all(reasons)
+    assert "confounder" in reasons[0].lower() or "substrate" in reasons[0].lower()
+    assert "ungrounded_numbers" in reasons[1].lower()
+    assert "25" in reasons[1] or "99.4" in reasons[1]
+    assert "literature" in reasons[2].lower() or "quote" in reasons[2].lower()
+
+
+def test_discovery_v2_rejects_missing_fields_hallucinated_refs_and_false_contradictions():
+    ontology = load_ontology()
+    gateway = _FakeElnGateway(_multi_source_project())
+
+    llm = ScriptedLLM(
+        [
+            {
+                "proposals": [
+                    {
+                        "statement": "Sapphire TiAlN hardness is 24.5 GPa [eln:value/101].",
+                        "mechanism": "Consistent baseline across sapphire replicates.",
+                        "supporting_eln_ids": ["[eln:item/61]"],
+                        "literature_anchors": [],
+                        "confounders_and_controls": ["Hold substrate and underlayer fixed."],
+                        "predicted_direction_or_range": "24.5 GPa",
+                        "falsification_criterion": "",
+                    },
+                    {
+                        "statement": "Sapphire TiAlN hardness is 24.5 GPa [eln:item/99999].",
+                        "mechanism": "Supported by phantom record.",
+                        "supporting_eln_ids": ["[eln:item/99999]"],
+                        "literature_anchors": [],
+                        "confounders_and_controls": ["Hold substrate and underlayer fixed."],
+                        "predicted_direction_or_range": "24.5 GPa",
+                        "falsification_criterion": "Refuted if hardness drops below 20 GPa.",
+                    },
+                    {
+                        "statement": "Record [eln:item/61] directly contradicts [eln:item/62] at 500 C.",
+                        "mechanism": "Unexplained divergence between 24.5 GPa and 18.2 GPa.",
+                        "supporting_eln_ids": ["[eln:item/61]", "[eln:item/62]"],
+                        "literature_anchors": [],
+                        "confounders_and_controls": [
+                            "Hold substrate and underlayer constant in follow-up specimens.",
+                        ],
+                        "predicted_direction_or_range": "Between 18.2 GPa and 24.5 GPa.",
+                        "falsification_criterion": "Refuted if matched substrates agree.",
+                    },
+                ]
+            }
+        ]
+    )
+
+    res = run_discovery_v2(
+        project_id=15,
+        llm=llm,
+        gateway=gateway,
+        zotero=None,
+        ontology=ontology,
+        max_proposals=3,
+        guarded=True,
+    )
+
+    assert res.proposals == []
+    assert len(res.rejected_proposals) == 3
+    r0, r1, r2 = [p.rejected_reason or "" for p in res.rejected_proposals]
+    assert "falsification_criterion" in r0
+    assert "99999" in r1
+    assert "contradiction" in r2.lower()
+
+
+def test_discovery_v2_unguarded_keeps_all_and_student_blind_scrubs_paths():
+    ontology = load_ontology()
+    gateway = _FakeElnGateway(_multi_source_project())
+
+    raw_payload = {
+        "proposals": [
+            {
+                "statement": "TiAlN reaches 99.4 GPa per D:\\Lab\\secret.csv and eln://item/61.",
+                "mechanism": "Exported from /Users/alice/xrr_fit.txt.",
+                "supporting_eln_ids": ["[eln:item/61]", "[eln:item/62]"],
+                "literature_anchors": [],
+                "confounders_and_controls": ["Raw folder C:\\Work\\runs should be archived."],
+                "predicted_direction_or_range": "Up to 99.4 GPa.",
+                "falsification_criterion": "Check eln://files/501 against baseline.",
+            }
+        ]
+    }
+
+    res_unguarded = run_discovery_v2(
+        project_id=15,
+        llm=ScriptedLLM([raw_payload]),
+        gateway=gateway,
+        zotero=None,
+        ontology=ontology,
+        guarded=False,
+        student_blind=True,
+    )
+
+    assert len(res_unguarded.proposals) == 1
+    assert res_unguarded.rejected_proposals == []
+    p = res_unguarded.proposals[0]
+    all_text = " ".join(
+        [
+            p.statement,
+            p.mechanism,
+            *p.confounders_and_controls,
+            p.predicted_direction_or_range,
+            p.falsification_criterion,
+        ]
+    )
+    assert "D:\\" not in all_text
+    assert "C:\\" not in all_text
+    assert "/Users/" not in all_text
+    assert "eln://" not in all_text
+    assert "[eln:item/61]" in p.statement
+    assert "99.4" in p.statement
+
+    valid_with_path = {
+        "proposals": [
+            {
+                "statement": "Sapphire TiAlN maintains 24.8 GPa mean hardness per eln://item/61 and [eln:item/63].",
+                "mechanism": "Reproducible cubic phase verified in D:\\Lab\\xrd_log.txt.",
+                "supporting_eln_ids": ["[eln:item/61]", "[eln:item/63]"],
+                "literature_anchors": [],
+                "confounders_and_controls": [
+                    "Hold sapphire substrate and 50 nm Cr underlayer fixed; archive /Users/alice/notes.md."
+                ],
+                "predicted_direction_or_range": "24.5 GPa to 25.1 GPa.",
+                "falsification_criterion": "Refuted if hardness drops below 24.5 GPa.",
+            }
+        ]
+    }
+    res_guarded_blind = run_discovery_v2(
+        project_id=15,
+        llm=ScriptedLLM([valid_with_path]),
+        gateway=gateway,
+        zotero=None,
+        ontology=ontology,
+        guarded=True,
+        student_blind=True,
+    )
+    assert len(res_guarded_blind.proposals) == 1
+    assert res_guarded_blind.rejected_proposals == []
+    gb = res_guarded_blind.proposals[0]
+    gb_text = " ".join(
+        [gb.statement, gb.mechanism, *gb.confounders_and_controls, gb.predicted_direction_or_range, gb.falsification_criterion]
+    )
+    assert "D:\\" not in gb_text
+    assert "/Users/" not in gb_text
+    assert "eln://" not in gb_text
+    assert "[eln:item/61]" in gb.statement
+
+
+def test_discovery_v2_partial_zotero_none_zotero_and_max_proposals():
+    ontology = load_ontology()
+    gateway = _FakeElnGateway(_multi_source_project())
+
+    partial_zotero = _FakeZoteroGateway(
+        hits=[
+            {
+                "key": "ZOT_PARTIAL",
+                "title": "TiAlN adhesion on sapphire",
+                "snippet": "A 50 nm Cr underlayer relieves compressive stress in TiAlN.",
+            }
+        ],
+        fail_detail_calls=True,
+    )
+    two_valid = {
+        "proposals": [
+            {
+                "statement": "Sapphire TiAlN with 50 nm Cr underlayer stays near 24.8 GPa [eln:item/61] [eln:item/63].",
+                "mechanism": "Cr interlayer relieves compressive stress [zotero:ZOT_PARTIAL].",
+                "supporting_eln_ids": ["[eln:item/61]", "[eln:item/63]"],
+                "literature_anchors": [
+                    {"zotero_key": "ZOT_PARTIAL", "quote": "50 nm Cr underlayer relieves compressive stress in TiAlN"}
+                ],
+                "confounders_and_controls": ["Hold sapphire substrate and 50 nm Cr underlayer fixed."],
+                "predicted_direction_or_range": "24.5 GPa to 25.1 GPa.",
+                "falsification_criterion": "Refuted if hardness falls below 24.5 GPa.",
+            },
+            {
+                "statement": "Second sapphire TiAlN replicate tracks 25.1 GPa [eln:value/103].",
+                "mechanism": "Stable cubic TiAlN microstructure at 500 C.",
+                "supporting_eln_ids": ["[eln:item/63]"],
+                "literature_anchors": [],
+                "confounders_and_controls": ["Hold sapphire substrate and 50 nm Cr underlayer constant."],
+                "predicted_direction_or_range": "25.1 GPa.",
+                "falsification_criterion": "Refuted if replicate diverges beyond 0.7 GPa.",
+            },
+        ]
+    }
+    res_partial = run_discovery_v2(
+        project_id=15,
+        llm=ScriptedLLM([two_valid]),
+        gateway=gateway,
+        zotero=partial_zotero,
+        ontology=ontology,
+        max_proposals=1,
+        guarded=True,
+    )
+    assert len(res_partial.proposals) == 1
+    assert res_partial.rejected_proposals == []
+
+    res_none_zot = run_discovery_v2(
+        project_id=15,
+        llm=ScriptedLLM([two_valid]),
+        gateway=gateway,
+        zotero=None,
+        ontology=ontology,
+        max_proposals=3,
+        guarded=True,
+    )
+    assert len(res_none_zot.proposals) == 1
+    assert len(res_none_zot.rejected_proposals) == 1
+    assert "ZOT_PARTIAL" in (res_none_zot.rejected_proposals[0].rejected_reason or "")
+
+
+def test_discovery_v2_is_strictly_read_only_with_eln_gateway():
+    ontology = load_ontology()
+    mcp = _RecordingMCP(
+        {
+            "list_projects": [{"id": 15, "title": "TiAlN Study"}],
+            "list_items": [
+                {
+                    "id": 61,
+                    "project_id": 15,
+                    "title": "TiAlN on sapphire",
+                    "description": "TiAlN on sapphire substrate with 50 nm Cr underlayer, 5 mN load.",
+                }
+            ],
+            "get_item": lambda item_id: {
+                "id": item_id,
+                "project_id": 15,
+                "title": "TiAlN on sapphire",
+                "description": "TiAlN on sapphire substrate with 50 nm Cr underlayer, 5 mN load.",
+            },
+            "query_values": [
+                {"id": 101, "item_id": 61, "value_type": "Hardness", "rec_type": "TEST_RESULT", "value": 24.5, "units": "GPa"}
+            ],
+            "get_values": lambda item_id: [],
+            "list_series": [],
+            "list_hypotheses": [],
+            "list_files": lambda item_id: [],
+            "extract_file_key_values": lambda file_id: [],
+            "propose_hypothesis": lambda **kw: (_ for _ in ()).throw(AssertionError("Write tool called!")),
+            "create_item": lambda **kw: (_ for _ in ()).throw(AssertionError("Write tool called!")),
+        }
+    )
+    gw = ElnGateway(mcp)
+    llm = ScriptedLLM(
+        [
+            {
+                "proposals": [
+                    {
+                        "statement": "TiAlN on sapphire retains 24.5 GPa hardness [eln:value/101].",
+                        "mechanism": "Cubic TiAlN phase supported by 50 nm Cr underlayer.",
+                        "supporting_eln_ids": ["[eln:item/61]"],
+                        "literature_anchors": [],
+                        "confounders_and_controls": ["Hold sapphire substrate, 50 nm Cr underlayer, and 5 mN load fixed."],
+                        "predicted_direction_or_range": "24.5 GPa.",
+                        "falsification_criterion": "Refuted if hardness drops below 22 GPa.",
+                    }
+                ]
+            }
+        ]
+    )
+
+    res = run_discovery_v2(
+        project_id=15,
+        llm=llm,
+        gateway=gw,
+        zotero=None,
+        ontology=ontology,
+        guarded=True,
+    )
+    assert len(res.proposals) == 1
+    assert set(mcp.called_tools).isdisjoint(WRITE_TOOLS)
+
+
+def test_discovery_v2_audits_load_sputter_mode_and_verified_zotero_numbers():
+    ontology = load_ontology()
+    proj = HarvestedProject(
+        project_id=22,
+        project_title="Mo/Si Sputter Mode Study",
+        items=[
+            {
+                "id": 81,
+                "project_id": 22,
+                "title": "Mo/Si mirror DC_B",
+                "description": "Mo/Si multilayer specimen deposited in DC_B mode on glass, bilayer period.",
+                "material": "Mo/Si",
+            },
+            {
+                "id": 82,
+                "project_id": 22,
+                "title": "Mo/Si mirror RF",
+                "description": "Mo/Si multilayer specimen deposited in RF mode on glass, single-layer thickness.",
+                "material": "Mo/Si",
+            },
+        ],
+        values_by_item={
+            81: [{"id": 801, "item_id": 81, "value_type": "Period", "rec_type": "TEST_RESULT", "value": 69.5, "units": "nm"}],
+            82: [{"id": 802, "item_id": 82, "value_type": "Period", "rec_type": "TEST_RESULT", "value": 34.8, "units": "nm"}],
+        },
+        series=[],
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="mosi22",
+    )
+    gateway = _FakeElnGateway(proj)
+    zotero = _FakeZoteroGateway(
+        hits=[{"key": "ZOT_MOSI", "title": "Mo/Si mirror stress"}],
+        fulltext_by_key={"ZOT_MOSI": "Typical EUV Mo/Si mirrors operate near 69.0 Angstrom bilayer period."},
+    )
+    llm = ScriptedLLM(
+        [
+            {
+                "proposals": [
+                    {
+                        "statement": "Compare [eln:item/81] (69.5 Å) and [eln:item/82] (34.8 Å) period shift.",
+                        "mechanism": "Sputtering energy alters period.",
+                        "supporting_eln_ids": ["[eln:item/81]", "[eln:item/82]"],
+                        "literature_anchors": [],
+                        "confounders_and_controls": ["Hold glass substrate fixed."],
+                        "predicted_direction_or_range": "Between 34.8 Å and 69.5 Å.",
+                        "falsification_criterion": "Refuted if periods match.",
+                    },
+                    {
+                        "statement": "DC_B Mo/Si mirrors [eln:item/81] align closely with the 69.0 Å EUV target.",
+                        "mechanism": "DC_B deposition preserves bilayer period near 69.5 Å [zotero:ZOT_MOSI].",
+                        "supporting_eln_ids": ["[eln:item/81]"],
+                        "literature_anchors": [
+                            {
+                                "key": "ZOT_MOSI",
+                                "quote": "Typical EUV Mo/Si mirrors operate near 69.0 Angstrom bilayer period.",
+                            }
+                        ],
+                        "confounders_and_controls": [
+                            "Restrict all runs to DC_B sputter mode and report bilayer period thickness definition on glass."
+                        ],
+                        "predicted_direction_or_range": "Bilayer period stays near 69.0 Å to 69.5 Å.",
+                        "falsification_criterion": "Refuted if DC_B period deviates beyond 1.0 Å.",
+                    },
+                ]
+            }
+        ]
+    )
+
+    res = run_discovery_v2(
+        project_id=22,
+        llm=llm,
+        gateway=gateway,
+        zotero=zotero,
+        ontology=ontology,
+        guarded=True,
+    )
+    assert len(res.proposals) == 1
+    assert len(res.rejected_proposals) == 1
+    rej_reason = res.rejected_proposals[0].rejected_reason or ""
+    assert "sputter_mode" in rej_reason
+    assert "thickness_definition" in rej_reason
