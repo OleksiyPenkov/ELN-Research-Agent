@@ -41,3 +41,12 @@ class DerivedMetric:
     unit: str
     skipped_incompatible_refs: tuple[str, ...]
     group_key: str | None = None
+
+
+@dataclass(frozen=True)
+class GuardReport:
+    ok: bool
+    ungrounded_numbers: list[str]
+    hallucinated_citations: list[str]
+    false_contradictions: list[str]
+    leaked_paths: list[str]

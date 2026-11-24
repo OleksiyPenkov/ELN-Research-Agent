@@ -1,0 +1,564 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+
+from eln_agent_v2.gateway.eln_gateway import HarvestedProject
+from eln_agent_v2.llm import ScriptedLLM, UsageRow
+from eln_agent_v2.ontology import load_ontology
+from eln_agent_v2.reasoning import DerivedMetric, EvidenceRecord, PairVerdict
+from eln_agent_v2.reasoning.guards import GuardReport, scrub_paths, verify_synthesis
+from eln_agent_v2.workflows import InteractiveV2Result, run_interactive_v2
+
+
+class _FakeElnGateway:
+    def __init__(self, projects: list[HarvestedProject]):
+        self._projects = projects
+
+    def harvest_projects(self, project_id: int | None = None) -> list[HarvestedProject]:
+        if project_id is None:
+            return list(self._projects)
+        return [p for p in self._projects if p.project_id == project_id]
+
+    @staticmethod
+    def resolve_material(item: dict[str, Any], parent: dict[str, Any] | None = None) -> str:
+        return str(item.get("material") or (parent.get("material") if parent else None) or "unspecified")
+
+
+class _FakeZoteroGateway:
+    def __init__(self, hits: list[dict[str, Any]]):
+        self._hits = hits
+        self.queries: list[str] = []
+
+    def search(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
+        self.queries.append(query)
+        return list(self._hits[:limit])
+
+
+def _sample_harvested_project() -> HarvestedProject:
+    items = [
+        {
+            "id": 61,
+            "project_id": 15,
+            "title": "TiAlN coating on sapphire",
+            "description": "TiAlN specimen on sapphire substrate with 50 nm Cr underlayer, 5 mN load, 500 C anneal.",
+            "material": "TiAlN",
+            "tags": ["material:TiAlN"],
+        },
+        {
+            "id": 62,
+            "project_id": 15,
+            "title": "TiAlN coating on steel",
+            "description": "TiAlN specimen on stainless steel substrate, no underlayer, 5 mN load, 500 C anneal.",
+            "material": "TiAlN",
+            "tags": ["material:TiAlN"],
+        },
+        {
+            "id": 63,
+            "project_id": 15,
+            "title": "TiAlN repeat on sapphire",
+            "description": "TiAlN repeat specimen on sapphire substrate with 50 nm Cr underlayer, 5 mN load, 500 C anneal.",
+            "material": "TiAlN",
+            "tags": ["material:TiAlN"],
+        },
+    ]
+    values_by_item = {
+        61: [
+            {"id": 101, "item_id": 61, "value_type": "Hardness", "rec_type": "TEST_RESULT", "value": 24.5, "units": "GPa", "tolerance": 0.8},
+        ],
+        62: [
+            {"id": 102, "item_id": 62, "value_type": "Hardness", "rec_type": "TEST_RESULT", "value": 18.2, "units": "GPa", "tolerance": 0.6},
+        ],
+        63: [
+            {"id": 103, "item_id": 63, "value_type": "Hardness", "rec_type": "TEST_RESULT", "value": 25.1, "units": "GPa", "tolerance": 0.7},
+        ],
+    }
+    return HarvestedProject(
+        project_id=15,
+        project_title="Hard Coatings Study",
+        items=items,
+        values_by_item=values_by_item,
+        series=[],
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="deadbeef",
+    )
+
+
+def test_post_gen_guards_numeric_citation_contradiction_and_scrub():
+    evidence = [
+        EvidenceRecord(
+            ref="[eln:value/101]",
+            item_id=61,
+            quantity_key="hardness",
+            value=24.5,
+            unit="GPa",
+            tolerance=0.8,
+            material="TiAlN",
+            substrate="sapphire",
+            underlayer="50 nm Cr",
+            sputter_mode=None,
+            thickness_definition=None,
+            conditions={"indentation_load": (5.0, "mN"), "anneal_temperature": (500.0, "C")},
+            source_kind="TEST_RESULT",
+        ),
+        EvidenceRecord(
+            ref="[eln:value/102]",
+            item_id=62,
+            quantity_key="hardness",
+            value=18.2,
+            unit="GPa",
+            tolerance=0.6,
+            material="TiAlN",
+            substrate="steel",
+            underlayer=None,
+            sputter_mode=None,
+            thickness_definition=None,
+            conditions={"indentation_load": (5.0, "mN"), "anneal_temperature": (500.0, "C")},
+            source_kind="TEST_RESULT",
+        ),
+    ]
+    derived = [
+        DerivedMetric(
+            op="mean",
+            quantity_key="hardness",
+            input_refs=("[eln:value/101]",),
+            value=24.5,
+            unit="GPa",
+            skipped_incompatible_refs=("[eln:value/102]",),
+        )
+    ]
+    not_comp_pair = PairVerdict(
+        a_ref="[eln:value/101]",
+        b_ref="[eln:value/102]",
+        status="not_comparable",
+        mismatch_factors=("substrate", "underlayer"),
+        numeric_gap=None,
+        notes=(),
+    )
+
+    bad_draft = (
+        "TiAlN hardness reached 99.4 GPa according to [eln:item/99999] and [eln:item/61]. "
+        "Record [eln:item/61] directly contradicts [eln:item/62]. "
+        "Raw file stored at D:\\MultilayerLab\\secret.txt and /Users/alice/raw.csv via eln://item/61."
+    )
+
+    rep = verify_synthesis(bad_draft, evidence, derived, [not_comp_pair], {"[eln:item/61]"}, student_blind=True)
+    assert isinstance(rep, GuardReport)
+    assert not rep.ok
+    assert any("99.4" in n for n in rep.ungrounded_numbers)
+    assert any("99999" in c for c in rep.hallucinated_citations)
+    assert rep.false_contradictions
+    assert len(rep.leaked_paths) >= 3
+
+    scrubbed = scrub_paths(bad_draft)
+    assert "D:\\" not in scrubbed
+    assert "/Users/" not in scrubbed
+    assert "eln://" not in scrubbed
+    assert "[eln:item/61]" in scrubbed
+
+
+def test_verify_synthesis_allows_grounded_numbers_rounding_normalized_refs_and_valid_explanations():
+    evidence = [
+        EvidenceRecord(
+            ref="[eln:value/1]",
+            item_id=61,
+            quantity_key="hardness",
+            value=24500.0,
+            unit="MPa",
+            tolerance=500.0,
+            material="Al2O3",
+            substrate="Si(100)",
+            underlayer="50 nm Cr",
+            sputter_mode="DC_B",
+            thickness_definition=None,
+            conditions={"indentation_load": (5.0, "mN"), "anneal_temperature": (500.0, "C")},
+            source_kind="TEST_RESULT",
+        ),
+        EvidenceRecord(
+            ref="[eln:value/2]",
+            item_id=62,
+            quantity_key="hardness",
+            value=21.3333333,
+            unit="GPa",
+            tolerance=0.4,
+            material="W/B4C",
+            substrate="glass",
+            underlayer=None,
+            sputter_mode="DC_B",
+            thickness_definition=None,
+            conditions={"indentation_load": (5.0, "mN")},
+            source_kind="TEST_RESULT",
+        ),
+    ]
+    derived = [
+        DerivedMetric(
+            op="mean",
+            quantity_key="hardness",
+            input_refs=("[eln:value/1]",),
+            value=24.5,
+            unit="GPa",
+            skipped_incompatible_refs=("[eln:value/2]",),
+        ),
+        DerivedMetric(
+            op="delta",
+            quantity_key="hardness",
+            input_refs=("[eln:value/1]", "[eln:value/2]"),
+            value=-3.1666667,
+            unit="GPa",
+            skipped_incompatible_refs=(),
+        ),
+    ]
+    not_comp = PairVerdict(
+        a_ref="[eln:value/1]",
+        b_ref="[eln:value/2]",
+        status="not_comparable",
+        mismatch_factors=("material", "substrate", "underlayer", "anneal_temperature"),
+        numeric_gap=None,
+        notes=(),
+    )
+
+    good_draft = (
+        "## 1. Direct Answer\n\n"
+        "1. Al2O3 on Si(100) with a 50 nm Cr underlayer measured 24.5 GPa (24500 MPa) at 5 mN and 500 C "
+        "[eln:value/1] [eln:item/61], matching prior literature [zotero:REFKEY7].\n"
+        "2. W/B4C on glass measured 21.33 GPa (±0.4 GPa) [eln:value/2] [eln:item/62].\n"
+        "3. Records [eln:item/61] and [eln:item/62] are not comparable due to different materials and substrates, "
+        "so this difference is not a contradiction.\n"
+    )
+    rep = verify_synthesis(
+        good_draft,
+        evidence,
+        derived,
+        [not_comp],
+        {"eln:item/61", "zotero:REFKEY7"},
+        student_blind=True,
+    )
+    assert rep.ok, f"Expected clean GuardReport, got: {rep}"
+
+    conflict_pair = PairVerdict(
+        a_ref="[eln:value/1]",
+        b_ref="[eln:value/2]",
+        status="comparable_conflict",
+        mismatch_factors=(),
+        numeric_gap=3.17,
+        notes=(),
+    )
+    genuine_conflict_draft = (
+        "Record [eln:item/61] (24.5 GPa) conflicts with [eln:item/62] (21.33 GPa) with a gap of 3.17 GPa."
+    )
+    rep_conflict = verify_synthesis(
+        genuine_conflict_draft,
+        evidence,
+        derived,
+        [conflict_pair],
+        {"[eln:item/61]", "[eln:item/62]"},
+        student_blind=False,
+    )
+    assert rep_conflict.ok, f"Expected genuine comparable_conflict to pass, got: {rep_conflict}"
+
+
+def test_run_interactive_v2_retries_once_then_falls_back_deterministically():
+    ontology = load_ontology()
+    gateway = _FakeElnGateway([_sample_harvested_project()])
+
+    repaired_llm = ScriptedLLM(
+        [
+            (
+                {
+                    "direct_answer": "TiAlN hardness was 99.4 GPa [eln:item/61].",
+                    "evidence_table_md": "",
+                    "scope_limitations_md": "- Limited to project 15.",
+                },
+                UsageRow("mock-model", 100, 40, 0.1, 0.001, 0),
+            ),
+            (
+                {
+                    "direct_answer": (
+                        "TiAlN on sapphire with 50 nm Cr underlayer had hardness 24.5 GPa [eln:value/101] "
+                        "and 25.1 GPa [eln:value/103] (mean 24.8 GPa). "
+                        "TiAlN on steel measured 18.2 GPa [eln:value/102] and is not comparable to [eln:value/101] "
+                        "due to substrate and underlayer differences."
+                    ),
+                    "evidence_table_md": "",
+                    "scope_limitations_md": "- Sapphire and steel specimens are not directly comparable.",
+                },
+                UsageRow("mock-model", 140, 60, 0.12, 0.002, 0),
+            ),
+        ]
+    )
+
+    res_repaired = run_interactive_v2(
+        question="What is the TiAlN hardness across substrates?",
+        project_id=15,
+        llm=repaired_llm,
+        gateway=gateway,
+        zotero=None,
+        ontology=ontology,
+        guarded=True,
+        student_blind=False,
+        seed=42,
+    )
+    assert isinstance(res_repaired, InteractiveV2Result)
+    assert res_repaired.retry_count == 1
+    assert len(repaired_llm.calls) == 2
+    assert len(res_repaired.usage) == 2
+    assert res_repaired.guard_report.ok is True
+    assert "24.8 GPa" in res_repaired.direct_answer
+    assert "99.4" in repaired_llm.calls[1]["prompt"]
+    assert repaired_llm.calls[0]["seed"] == 42
+
+    stubborn_llm = ScriptedLLM(
+        [
+            {
+                "direct_answer": "Hardness is 99.4 GPa [eln:item/99999]; [eln:item/61] contradicts [eln:item/62].",
+                "evidence_table_md": "| Ref | Val |\n|---|---|\n| [eln:item/99999] | 99.4 |",
+                "scope_limitations_md": "- Raw path D:\\Lab\\secret.csv",
+            },
+            {
+                "direct_answer": "Still 88.8 GPa [eln:item/88888]; [eln:item/61] conflicts with [eln:item/62].",
+                "evidence_table_md": "| Ref | Val |\n|---|---|\n| [eln:item/88888] | 88.8 |",
+                "scope_limitations_md": "- Still leaking eln://item/61",
+            },
+            {
+                "direct_answer": "Should never be called a third time.",
+                "evidence_table_md": "",
+                "scope_limitations_md": "",
+            },
+        ]
+    )
+
+    res_fallback = run_interactive_v2(
+        question="What is the TiAlN hardness across substrates?",
+        project_id=15,
+        llm=stubborn_llm,
+        gateway=gateway,
+        zotero=None,
+        ontology=ontology,
+        guarded=True,
+        student_blind=True,
+        seed=7,
+    )
+    assert res_fallback.retry_count == 1
+    assert len(stubborn_llm.calls) == 2
+    assert len(res_fallback.usage) == 2
+    assert res_fallback.guard_report.ok is True
+    assert "99.4" not in res_fallback.full_markdown
+    assert "88.8" not in res_fallback.full_markdown
+    assert "99999" not in res_fallback.full_markdown
+    assert "D:\\" not in res_fallback.full_markdown
+    assert "eln://" not in res_fallback.full_markdown
+    assert "[eln:value/101]" in res_fallback.full_markdown
+    assert "## Direct Answer" in res_fallback.full_markdown
+    assert "## Evidence Table" in res_fallback.full_markdown
+    assert "## Scope & Limitations" in res_fallback.full_markdown
+
+
+def test_run_interactive_v2_unguarded_silent_audit_and_student_blind_scrub():
+    ontology = load_ontology()
+    gateway = _FakeElnGateway([_sample_harvested_project()])
+    bad_llm = ScriptedLLM(
+        [
+            {
+                "direct_answer": (
+                    "Fabricated 77.7 GPa from [eln:item/99999], path D:\\Data\\run1.csv and eln://item/61."
+                ),
+                "evidence_table_md": "| Ref | Source |\n|---|---|\n| eln://item/61 | /Users/bob/run1.csv |",
+                "scope_limitations_md": "- Local copy at C:\\Work\\notes.md and eln://files/55.",
+            }
+        ]
+    )
+
+    res = run_interactive_v2(
+        question="Summarize TiAlN hardness.",
+        project_id=15,
+        llm=bad_llm,
+        gateway=gateway,
+        zotero=None,
+        ontology=ontology,
+        guarded=False,
+        student_blind=True,
+    )
+    assert res.retry_count == 0
+    assert len(bad_llm.calls) == 1
+    assert not res.guard_report.ok
+    assert any("77.7" in n for n in res.guard_report.ungrounded_numbers)
+    assert any("99999" in c for c in res.guard_report.hallucinated_citations)
+    assert res.guard_report.leaked_paths
+    assert "77.7" in res.direct_answer
+
+    for section in (res.direct_answer, res.evidence_table_md, res.scope_limitations_md, res.full_markdown):
+        assert "D:\\" not in section
+        assert "C:\\" not in section
+        assert "/Users/" not in section
+        assert "eln://" not in section
+    assert "[eln:item/61]" in res.direct_answer
+    assert "[eln:item/61]" in res.evidence_table_md
+
+
+def test_run_interactive_v2_loads_ir10_prompt_and_zotero_anchors():
+    ontology = load_ontology()
+    gateway = _FakeElnGateway([_sample_harvested_project()])
+    zotero = _FakeZoteroGateway(
+        [
+            {
+                "key": "ZOT8842A",
+                "title": "Thermal stability of TiAlN coatings",
+                "year": 2024,
+                "authors": ["A. Researcher"],
+            }
+        ]
+    )
+    llm = ScriptedLLM(
+        [
+            {
+                "direct_answer": (
+                    "TiAlN on sapphire measured 24.5 GPa [eln:value/101] and 25.1 GPa [eln:value/103] "
+                    "(mean 24.8 GPa), consistent with prior TiAlN annealing reports [zotero:ZOT8842A]."
+                ),
+                "evidence_table_md": "",
+                "scope_limitations_md": "- Compared sapphire specimens at 5 mN and 500 C.",
+            }
+        ]
+    )
+
+    res = run_interactive_v2(
+        question="TiAlN hardness on sapphire",
+        project_id=15,
+        llm=llm,
+        gateway=gateway,
+        zotero=zotero,
+        ontology=ontology,
+        guarded=True,
+        student_blind=False,
+    )
+    assert res.guard_report.ok is True
+    assert res.retry_count == 0
+    assert zotero.queries == ["TiAlN hardness on sapphire"]
+    assert llm.calls[0]["system"] is not None
+    assert "ir-1.0" in llm.calls[0]["system"]
+    assert "ZOT8842A" in llm.calls[0]["prompt"]
+    assert "[zotero:ZOT8842A]" in res.direct_answer
+
+
+def test_parent_condition_inheritance_and_forward_slash_scrub():
+    ontology = load_ontology()
+    proj = HarvestedProject(
+        project_id=20,
+        project_title="Mirror Study",
+        items=[
+            {
+                "id": 70,
+                "project_id": 20,
+                "parent_id": None,
+                "title": "Mo/Si mirror deposited in DC_B mode",
+                "description": "Mo/Si multilayer specimen.",
+                "material": "Mo/Si",
+            },
+            {
+                "id": 71,
+                "project_id": 20,
+                "parent_id": 70,
+                "title": "XRR measurement",
+                "description": "Measured after anneal.",
+                "material": "Mo/Si",
+            },
+        ],
+        values_by_item={
+            70: [
+                {"id": 201, "item_id": 70, "value_type": "Anneal Temperature", "rec_type": "PROCESS", "value": 400.0, "units": "C"},
+            ],
+            71: [
+                {"id": 202, "item_id": 71, "value_type": "Period", "rec_type": "TEST_RESULT", "value": 69.5, "units": "nm"},
+            ],
+        },
+        series=[],
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="abc123",
+    )
+    gateway = _FakeElnGateway([proj])
+    llm = ScriptedLLM(
+        [
+            {
+                "direct_answer": "Mo/Si period is 69.5 Å at 400 C [eln:value/202] [eln:item/71].",
+                "evidence_table_md": "",
+                "scope_limitations_md": "- Raw export at F:/raw/scan71.xrdml.",
+            }
+        ]
+    )
+
+    res = run_interactive_v2(
+        question="What is the Mo/Si period?",
+        project_id=20,
+        llm=llm,
+        gateway=gateway,
+        zotero=None,
+        ontology=ontology,
+        guarded=False,
+        student_blind=True,
+    )
+    assert len(res.evidence) == 1
+    assert res.evidence[0].sputter_mode == "DC_B"
+    assert res.evidence[0].conditions["anneal_temperature"] == (400.0, "C")
+    assert res.guard_report.leaked_paths == ["F:/raw/scan71.xrdml"]
+    assert "F:/" not in res.scope_limitations_md
+    assert "F:/" not in res.full_markdown
+
+
+def test_guards_edge_cases_bare_ref_period_and_mixed_clause_contradiction():
+    evidence = [
+        EvidenceRecord(
+            ref="[eln:value/1]",
+            item_id=61,
+            quantity_key="hardness",
+            value=24.5,
+            unit="GPa",
+            tolerance=None,
+            material="TiAlN",
+            substrate="sapphire",
+            underlayer=None,
+            sputter_mode=None,
+            thickness_definition=None,
+            conditions={},
+            source_kind="TEST_RESULT",
+        ),
+        EvidenceRecord(
+            ref="[eln:value/2]",
+            item_id=62,
+            quantity_key="hardness",
+            value=18.2,
+            unit="GPa",
+            tolerance=None,
+            material="TiAlN",
+            substrate="steel",
+            underlayer=None,
+            sputter_mode=None,
+            thickness_definition=None,
+            conditions={},
+            source_kind="TEST_RESULT",
+        ),
+    ]
+    not_comp = PairVerdict(
+        a_ref="[eln:value/1]",
+        b_ref="[eln:value/2]",
+        status="not_comparable",
+        mismatch_factors=("substrate",),
+        numeric_gap=None,
+        notes=(),
+    )
+
+    bare_ref_draft = "Hardness was 24.5 GPa per eln:item/61."
+    rep_bare = verify_synthesis(bare_ref_draft, evidence, [], [not_comp], {"eln:item/61"})
+    assert rep_bare.ok, f"Bare ref before period should pass, got: {rep_bare}"
+
+    mixed_clause = (
+        "There is no contradiction within sapphire runs, but [eln:item/61] contradicts [eln:item/62]."
+    )
+    rep_mixed = verify_synthesis(mixed_clause, evidence, [], [not_comp], {"[eln:item/61]", "[eln:item/62]"})
+    assert not rep_mixed.ok
+    assert rep_mixed.false_contradictions
+
+
