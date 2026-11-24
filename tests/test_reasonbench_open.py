@@ -12,6 +12,7 @@ import pytest
 
 from eln_agent_v2.gateway import HoldoutSpec, MaskedMcpProxy, ZoteroGateway
 from eln_agent_v2.mcp_client import CallLog, MCPError, StdioMCP
+from eln_agent_v2.ontology import load_ontology, parse_item_context
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BENCH_DIR = REPO_ROOT / "benchmarks" / "ELN-ReasonBench-Open"
@@ -83,7 +84,8 @@ def test_open_benchmark_counts_schema6_and_zero_spe_leak(tmp_path: Path):
         assert [p[0] for p in projects] == [1, 2]
 
         item_ids = {r[0] for r in conn.execute("SELECT ID FROM Items WHERE IsDeleted = 'F'").fetchall()}
-        value_ids = {r[0] for r in conn.execute("SELECT Id FROM DataValues").fetchall()}
+        value_to_item = dict(conn.execute("SELECT Id, ItemID FROM DataValues").fetchall())
+        value_ids = set(value_to_item)
         series_rows = conn.execute("SELECT Id, ProjectId FROM Series ORDER BY Id").fetchall()
         assert len(series_rows) >= 2
         hyp_rows = conn.execute("SELECT Id, ProjectId, Status, Outcome FROM Hypotheses").fetchall()
@@ -162,6 +164,10 @@ def test_open_benchmark_counts_schema6_and_zero_spe_leak(tmp_path: Path):
             assert iid in item_ids, f"{q['id']} references unknown item {iid}"
         for vid in q["expected_value_ids"]:
             assert vid in value_ids, f"{q['id']} references unknown value {vid}"
+            assert value_to_item[vid] in q["expected_item_ids"], (
+                f"{q['id']} expected_value_id {vid} belongs to item {value_to_item[vid]}, "
+                f"which is missing from expected_item_ids {q['expected_item_ids']}"
+            )
         for zk in q["expected_zotero_keys"]:
             assert zk in catalog_keys, f"{q['id']} references unknown zotero key {zk}"
         HoldoutSpec.from_json(q["holdout"])
@@ -368,3 +374,72 @@ def test_open_benchmark_builds_from_empty_format6_and_passes_mcp_smoke(tmp_path:
         s1_table = json.loads(res_series["content"][0]["text"])
         assert len(s1_table["rows"]) == 6
         assert any(r["state"] == "Planned" for r in s1_table["rows"])
+
+    s1_d02_target = next(d for d in discovery_targets if d["id"] == "S1-D02")
+    with MaskedMcpProxy(argv, HoldoutSpec.from_json(s1_d02_target["holdout"]), timeout=60.0) as p_s1d2:
+        hyps_s1 = json.loads(
+            p_s1d2.handle_tool_call("list_hypotheses", {"project_id": 1})["content"][0]["text"]
+        )["hypotheses"]
+        assert 2 not in {h["id"] for h in hyps_s1}
+        tree_s1 = json.loads(
+            p_s1d2.handle_tool_call("get_hypothesis_tree", {"project_id": 1})["content"][0]["text"]
+        ).get("nodes", [])
+        assert 2 not in {n["id"] for n in tree_s1}
+        assert p_s1d2.handle_tool_call("get_hypothesis", {"hypothesis_id": 2}).get("isError")
+
+    s2_d01_target = next(d for d in discovery_targets if d["id"] == "S2-D01")
+    with MaskedMcpProxy(argv, HoldoutSpec.from_json(s2_d01_target["holdout"]), timeout=60.0) as p_s2d1:
+        hyps_s2d1 = json.loads(
+            p_s2d1.handle_tool_call("list_hypotheses", {"project_id": 2})["content"][0]["text"]
+        )["hypotheses"]
+        assert not ({6, 7} & {h["id"] for h in hyps_s2d1})
+
+    s2_d02_target = next(d for d in discovery_targets if d["id"] == "S2-D02")
+    with MaskedMcpProxy(argv, HoldoutSpec.from_json(s2_d02_target["holdout"]), timeout=60.0) as p_s2d2:
+        items_s2d2 = {
+            it["id"]
+            for it in json.loads(
+                p_s2d2.handle_tool_call("list_items", {"project_id": 2})["content"][0]["text"]
+            )["items"]
+        }
+        assert 2016 in items_s2d2
+        assert not ({2017, 2018, 2020} & items_s2d2)
+        hyps_s2d2 = json.loads(
+            p_s2d2.handle_tool_call("list_hypotheses", {"project_id": 2})["content"][0]["text"]
+        )["hypotheses"]
+        assert 7 not in {h["id"] for h in hyps_s2d2}
+        tree_s2d2 = json.loads(
+            p_s2d2.handle_tool_call("get_hypothesis_tree", {"project_id": 2})["content"][0]["text"]
+        ).get("nodes", [])
+        assert 7 not in {n["id"] for n in tree_s2d2}
+        assert p_s2d2.handle_tool_call("get_hypothesis", {"hypothesis_id": 7}).get("isError")
+
+
+def test_open_benchmark_trap_items_parse_cleanly_with_context_parser(tmp_path: Path):
+    bootstrap = _load_bootstrap()
+    nb_root = bootstrap.build_reasonbench_open(tmp_path / "parser_check")
+    ontology = load_ontology()
+
+    conn = sqlite3.connect(nb_root / "DB" / "database.sqlite")
+    try:
+        rows = conn.execute(
+            "SELECT ID, Title, Description, Properties FROM Items WHERE ID IN (1006, 1009, 1013, 1014, 1018, 2017, 2018)"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    by_id: dict[int, dict[str, object]] = {}
+    for iid, title, desc, props in rows:
+        item = {"id": iid, "title": title, "description": desc, "properties": props}
+        attrs, _ = parse_item_context(item, llm=None, ontology=ontology)
+        by_id[iid] = {a.field: a.value for a in attrs}
+
+    assert by_id[1006].get("sputter_mode") == "RF"
+    assert by_id[1009].get("thickness_definition") == "total"
+    assert by_id[1009].get("sputter_mode") == "DC_B"
+    assert "multilayer_period" not in by_id[1009]
+    for bid in (1013, 1014, 1018):
+        assert by_id[bid].get("underlayer") == "15 Å B4C"
+    for wid in (2017, 2018):
+        assert by_id[wid].get("underlayer") == "100 Å W"
+

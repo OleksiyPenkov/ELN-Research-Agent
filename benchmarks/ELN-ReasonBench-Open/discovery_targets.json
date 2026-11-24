@@ -111,7 +111,7 @@
     "is_decoy": false,
     "holdout": {
       "allowed_projects": [2],
-      "cutoff_date": null,
+      "cutoff_date": "2026-07-28",
       "excluded_folder_ids": [203, 204],
       "excluded_item_ids": [2017, 2018, 2020],
       "max_temperature_c": null

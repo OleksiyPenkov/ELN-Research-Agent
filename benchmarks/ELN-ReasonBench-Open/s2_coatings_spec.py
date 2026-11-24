@@ -310,7 +310,7 @@ def build_s2_spec() -> dict[str, Any]:
             "level": 1,
             "type": 6,
             "title": "TZ-Sap-650C TiZrNi 2.5um on Al2O3 + 100A W",
-            "description": "Thick 2.5 um TiZrNi coating on Al2O3 (sapphire) substrate with 100 Å W diffusion barrier annealed at 650 C; 50 mN load yields 27.9 GPa without Fe contamination.",
+            "description": "Thick 2.5 um TiZrNi coating on Al2O3 (sapphire) substrate with 100 Å W underlayer (diffusion barrier) annealed at 650 C; 50 mN load yields 27.9 GPa without Fe contamination.",
             "properties": "material: TiZrNi; substrate: Al2O3; underlayer: 100 Å W; coating_thickness: 2.5 um; phase_state: crystalline; anneal_temperature: 650 C",
             "parent_id": 0,
             "action_type": 4,

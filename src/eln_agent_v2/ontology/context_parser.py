@@ -133,6 +133,7 @@ _MULTILAYER_PERIOD_RE = re.compile(
 _THICKNESS_DEF_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bsingle[\s-]+layer(?:\s+thickness)?\b", re.IGNORECASE), "single_layer"),
     (re.compile(r"\bindividual\s+layer(?:\s+thickness)?\b", re.IGNORECASE), "single_layer"),
+    (re.compile(r"\btotal(?:\s+stack)?\s+thickness\b", re.IGNORECASE), "total"),
     (re.compile(r"\bbilayer(?:\s+period)?\b", re.IGNORECASE), "bilayer"),
     (re.compile(r"\bperiod\s*\(\s*(?:Lambda|Λ)\s*\)", re.IGNORECASE), "bilayer"),
 )

@@ -1344,9 +1344,13 @@ class MaskedMcpProxy:
                         self._ensure_series_meta()
                     meta = self._series_meta.get(sid)
                     if meta:
-                        for mk in ("project_id", "target_folder_id", "folder_id", "plan"):
-                            if merged.get(mk) is None and meta.get(mk) is not None:
+                        for mk in ("project_id", "target_folder_id", "folder_id"):
+                            cur_id = _as_int(merged.get(mk))
+                            meta_id = _as_int(meta.get(mk))
+                            if (cur_id is None or cur_id <= 0) and (meta_id is not None and meta_id > 0):
                                 merged[mk] = meta[mk]
+                        if merged.get("plan") is None and meta.get("plan") is not None:
+                            merged["plan"] = meta["plan"]
                     elif (
                         self.holdout.allowed_projects is not None
                         and _project_id_of(merged) is None
@@ -1416,7 +1420,7 @@ class MaskedMcpProxy:
                         for agg_key in _HYPOTHESIS_AGGREGATE_KEYS:
                             out.pop(agg_key, None)
                     return out, None
-                rows, key = _extract_list_envelope(payload, ("hypotheses", "tree", "roots", "results", "items"))
+                rows, key = _extract_list_envelope(payload, ("nodes", "hypotheses", "tree", "roots", "results", "items"))
                 if rows is not None:
                     visible = [
                         fh
@@ -1433,7 +1437,7 @@ class MaskedMcpProxy:
                     return filtered_single, None
 
         if name in {"list_hypotheses", "find_hypotheses_for_item", "get_hypothesis_tree"}:
-            rows, key = _extract_list_envelope(payload, ("hypotheses", "results", "items", "tree"))
+            rows, key = _extract_list_envelope(payload, ("nodes", "hypotheses", "results", "items", "tree"))
             if rows is not None:
                 visible = []
                 for h in rows:

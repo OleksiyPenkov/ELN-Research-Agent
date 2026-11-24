@@ -1503,3 +1503,221 @@ def test_proxy_round2_regressions_list_cells_plan_lists_compact_tree_and_search(
         assert hyp_hit["item_ids"] == [691]
         assert hyp_hit["runs"] == [{"item_id": 691}]
         assert "headline" not in hyp_hit
+
+
+def _write_sentinel_and_date_server(tmp_path: Path) -> list[str]:
+    script = tmp_path / "mock_sentinel_eln.py"
+    code = """
+import json
+import sys
+
+TOOLS = [
+    {"name": n, "description": n, "inputSchema": {"type": "object"}}
+    for n in (
+        "list_projects",
+        "list_folders",
+        "list_items",
+        "get_item",
+        "list_files",
+        "list_series",
+        "get_series_table",
+        "list_hypotheses",
+        "get_hypothesis",
+        "get_hypothesis_tree",
+        "search_semantic",
+    )
+]
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    method = msg.get("method")
+    if method == "notifications/initialized":
+        continue
+    rid = msg.get("id")
+    if method == "initialize":
+        res = {"protocolVersion": "2024-11-05", "serverInfo": {"name": "mock-sentinel", "version": "1.0"}, "capabilities": {}}
+    elif method == "tools/list":
+        res = {"tools": TOOLS}
+    elif method == "tools/call":
+        name = msg["params"]["name"]
+        args = msg["params"].get("arguments", {})
+        if name == "list_projects":
+            payload = {"projects": [{"id": 15, "title": "P15"}]}
+        elif name == "list_folders":
+            payload = {
+                "folders": [
+                    {"id": 10, "project_id": 15, "parent_folder_id": 0, "title": "Visible"},
+                    {"id": 72, "project_id": 15, "parent_folder_id": 0, "title": "Excluded"},
+                ]
+            }
+        elif name == "list_items":
+            payload = {
+                "items": [
+                    {
+                        "id": 101,
+                        "project_id": 15,
+                        "folder_id": 10,
+                        "parent_id": 0,
+                        "title": "Before cutoff top-level",
+                        "created_date": "2026-07-28T09:00:00.000+08:00",
+                    },
+                    {
+                        "id": 102,
+                        "project_id": 15,
+                        "folder_id": 10,
+                        "parent_id": 0,
+                        "title": "After cutoff top-level",
+                        "created_date": "2026-07-29T09:00:00.000+08:00",
+                    },
+                ]
+            }
+        elif name == "get_item":
+            iid = int(args["item_id"])
+            if iid == 101:
+                payload = {
+                    "id": 101,
+                    "project_id": 15,
+                    "folder_id": 10,
+                    "parent_id": 0,
+                    "title": "Before cutoff top-level",
+                    "created_date": "2026-07-28T09:00:00.000+08:00",
+                }
+            elif iid == 102:
+                payload = {
+                    "id": 102,
+                    "project_id": 15,
+                    "folder_id": 10,
+                    "parent_id": 0,
+                    "title": "After cutoff top-level",
+                    "created_date": "2026-07-29T09:00:00.000+08:00",
+                }
+            else:
+                res = {"isError": True, "content": [{"type": "text", "text": "Not found"}]}
+                sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}) + "\\n")
+                sys.stdout.flush()
+                continue
+        elif name == "list_files":
+            payload = {"files": []}
+        elif name == "list_series":
+            payload = {
+                "series": [
+                    {"id": 1, "project_id": 15, "target_folder_id": 10, "title": "Visible series"},
+                    {"id": 2, "project_id": 15, "target_folder_id": 72, "title": "Excluded folder series"},
+                ]
+            }
+        elif name == "get_series_table":
+            sid = int(args["series_id"])
+            if sid == 1:
+                payload = {
+                    "series_id": 1,
+                    "project_id": 15,
+                    "target_folder_id": 0,
+                    "rows": [
+                        {"item_id": 101, "slot_id": 1, "state": "Measured", "cells": [[{"item_id": 101, "value": 10.0}]]},
+                        {"item_id": 0, "slot_id": 2, "state": "Planned", "cells": [[]]},
+                    ],
+                }
+            else:
+                payload = {
+                    "series_id": 2,
+                    "project_id": 15,
+                    "target_folder_id": 0,
+                    "rows": [
+                        {"item_id": 101, "slot_id": 3, "state": "Measured", "cells": [[{"item_id": 101, "value": 99.0}]]},
+                    ],
+                }
+        elif name == "list_hypotheses":
+            payload = {
+                "hypotheses": [
+                    {"id": 1, "project_id": 15, "title": "Before cutoff hyp", "modified_date": "2026-07-28T12:00:00.000Z"},
+                    {"id": 2, "project_id": 15, "title": "After cutoff hyp", "modified_date": "2026-07-29T12:00:00.000Z"},
+                ]
+            }
+        elif name == "get_hypothesis":
+            hid = int(args["hypothesis_id"])
+            if hid == 1:
+                payload = {"id": 1, "project_id": 15, "created_date": "2026-07-20T09:00:00Z", "modified_date": "2026-07-28T12:00:00Z", "runs": [{"item_id": 101}]}
+            else:
+                payload = {"id": 2, "project_id": 15, "created_date": "2026-07-29T09:00:00Z", "modified_date": "2026-07-29T12:00:00Z", "runs": [{"item_id": 101}]}
+        elif name == "get_hypothesis_tree":
+            payload = {
+                "project_id": 15,
+                "root_id": None,
+                "nodes": [
+                    {"id": 1, "project_id": 15, "title": "Before cutoff hyp", "modified_date": "2026-07-28T12:00:00.000Z"},
+                    {"id": 2, "project_id": 15, "title": "After cutoff hyp", "modified_date": "2026-07-29T12:00:00.000Z"},
+                ],
+            }
+        elif name == "search_semantic":
+            payload = {
+                "groups": [
+                    {
+                        "item_id": 101,
+                        "project_id": 15,
+                        "passages": [{"field": "description", "file_id": 0, "snippet": "visible passage"}],
+                    },
+                    {
+                        "item_id": 102,
+                        "project_id": 15,
+                        "passages": [{"field": "description", "file_id": 0, "snippet": "post-cutoff passage"}],
+                    },
+                ]
+            }
+        else:
+            payload = {}
+        res = {"content": [{"type": "text", "text": json.dumps(payload)}]}
+    else:
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "unknown"}}) + "\\n")
+        sys.stdout.flush()
+        continue
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}) + "\\n")
+    sys.stdout.flush()
+"""
+    script.write_text(code.strip() + "\n", encoding="utf-8")
+    return [sys.executable, "-u", str(script)]
+
+
+def test_proxy_handles_zero_sentinels_series_target_folder_merge_and_eln_dates(tmp_path: Path):
+    upstream_argv = _write_sentinel_and_date_server(tmp_path)
+    spec = HoldoutSpec(
+        allowed_projects=frozenset({15}),
+        cutoff_date=date(2026, 7, 28),
+        excluded_folder_ids=frozenset({72}),
+    )
+    holdout_path = tmp_path / "holdout_sentinel.json"
+    holdout_path.write_text(spec.to_json(), encoding="utf-8")
+    proxy_argv = [
+        sys.executable,
+        "-u",
+        "-m",
+        "eln_agent_v2.gateway.masked_mcp_proxy",
+        "--holdout-json",
+        str(holdout_path),
+        "--",
+        *upstream_argv,
+    ]
+
+    with StdioMCP("masked-sentinel", proxy_argv, CallLog(), env=_proxy_env()) as mcp:
+        items = mcp.call("list_items", project_id=15)["items"]
+        assert [it["id"] for it in items] == [101]
+
+        sem = mcp.call("search_semantic", query="passage", project_id=15)["groups"]
+        assert [g["item_id"] for g in sem] == [101]
+        assert sem[0]["passages"][0]["file_id"] == 0
+
+        hyps = mcp.call("list_hypotheses", project_id=15)["hypotheses"]
+        assert [h["id"] for h in hyps] == [1]
+
+        tree_nodes = mcp.call("get_hypothesis_tree", project_id=15)["nodes"]
+        assert [n["id"] for n in tree_nodes] == [1]
+
+        st1 = mcp.call("get_series_table", series_id=1)
+        assert [r["slot_id"] for r in st1["rows"]] == [1, 2]
+        assert st1["rows"][1]["item_id"] == 0
+
+        with pytest.raises(MCPError):
+            mcp.call("get_series_table", series_id=2)
+
