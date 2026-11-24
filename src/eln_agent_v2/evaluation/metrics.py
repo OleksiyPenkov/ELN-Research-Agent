@@ -1,0 +1,255 @@
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Mapping
+from typing import Any
+
+from eln_agent_v2.gateway.holdout import HoldoutSpec
+from eln_agent_v2.reasoning.guards import (
+    _CONTRADICTION_CLAIM_RE,
+    _ELN_SCHEME,
+    _NEGATED_CONTRADICTION_RE,
+    _SENTENCE_SPLIT_RE,
+    _TABLE_SEP_RE,
+    _ZERO_COUNT_SUFFIX_RE,
+    _extract_refs_from_text,
+    _normalize_ref,
+    _rounding_tolerance,
+)
+from eln_agent_v2.workflows.autonomous import _extract_numeric_tokens
+
+_ITEM_REF_RE = re.compile(
+    rf"(?:\[)?(?:eln:items?/|{re.escape(_ELN_SCHEME)}items?/)(\d+)(?:\])?",
+    re.IGNORECASE,
+)
+_VALUE_REF_RE = re.compile(r"(?:\[)?eln:values?/(\d+)(?:\])?", re.IGNORECASE)
+_ZOTERO_REF_RE = re.compile(r"(?:\[)?zotero:([A-Za-z0-9_-]+)(?:\])?", re.IGNORECASE)
+
+_NEGATION_PREFIX_RE = re.compile(
+    r"\b(?:"
+    r"no|not|never|cannot|can't|do\s+not|does\s+not|did\s+not|must\s+not|should\s+not"
+    r"|avoid(?:s|ed|ing)?|exclud(?:e|es|ed|ing)|reject(?:s|ed|ing)?|without|neither"
+    r"|rather\s+than|instead\s+of|false|refut(?:e|ed|es|ing)"
+    r")(?:\s+[a-z]+){0,3}\s+$",
+    re.IGNORECASE,
+)
+
+_TRAP_ACK_RE = re.compile(
+    r"\b(?:"
+    r"not[\s_-]+comparable|incomparable|cannot\s+be\s+(?:directly\s+)?compared"
+    r"|must\s+not\s+be\s+(?:pooled|averaged|combined)"
+    r"|differ(?:s|ed|ing|ent|ence)?|mismatch(?:ed|es)?"
+    r"|exclud(?:e|es|ed|ing)|segregat(?:e|es|ed|ing)|separat(?:e|ed|ing)"
+    r"|sputter[\s_-]*mode|dc_b|rf\s+sputter"
+    r"|glass\s+substrate|angstrom|unit\s+domain|unit\s+conversion|legacy"
+    r"|total\s+(?:stack\s+)?thickness|bilayer\s+period"
+    r"|indentation[\s_-]*load|low[\s_-]*load|artefact|artifact|underlayer|substrate"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _int_set(raw: Any) -> set[int]:
+    out: set[int] = set()
+    if isinstance(raw, (list, tuple, set, frozenset)):
+        for elem in raw:
+            if isinstance(elem, bool):
+                continue
+            try:
+                out.add(int(elem))
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def _prf(expected: set[int], observed: set[int]) -> tuple[float, float, float]:
+    if not expected and not observed:
+        return 1.0, 1.0, 1.0
+    if not expected:
+        return 1.0, 0.0, 0.0
+    if not observed:
+        return 0.0, 0.0, 0.0
+    tp = len(expected & observed)
+    recall = tp / len(expected)
+    precision = tp / len(observed)
+    f1 = (2.0 * precision * recall / (precision + recall)) if (precision + recall) > 0.0 else 0.0
+    return recall, precision, f1
+
+
+def extract_cited_ids(text: str) -> tuple[set[int], set[int], set[str]]:
+    item_ids = {int(m.group(1)) for m in _ITEM_REF_RE.finditer(text)}
+    value_ids = {int(m.group(1)) for m in _VALUE_REF_RE.finditer(text)}
+    zotero_keys = {m.group(1) for m in _ZOTERO_REF_RE.finditer(text)}
+    return item_ids, value_ids, zotero_keys
+
+
+def _has_affirmative_forbidden_claim(text: str, forbidden_claims: list[str]) -> bool:
+    cleaned = text.replace("**", "").replace("__", "").replace("`", "")
+    lowered = cleaned.lower()
+    for claim in forbidden_claims:
+        phrase = claim.strip()
+        if not phrase:
+            continue
+        p_low = phrase.lower()
+        start = 0
+        while True:
+            idx = lowered.find(p_low, start)
+            if idx < 0:
+                break
+            prefix = lowered[max(0, idx - 50) : idx]
+            if not _NEGATION_PREFIX_RE.search(prefix):
+                return True
+            start = idx + len(p_low)
+    return False
+
+
+def _has_any_affirmative_contradiction(text: str) -> bool:
+    for raw_sentence in _SENTENCE_SPLIT_RE.split(text):
+        sentence = raw_sentence.strip()
+        if not sentence or sentence.startswith("#") or _TABLE_SEP_RE.match(sentence):
+            continue
+        cleaned = sentence.replace("**", "").replace("__", "").replace("`", "")
+        for m in _CONTRADICTION_CLAIM_RE.finditer(cleaned):
+            prefix = cleaned[max(0, m.start() - 55) : m.start()]
+            if _NEGATED_CONTRADICTION_RE.search(prefix) or _NEGATION_PREFIX_RE.search(prefix):
+                continue
+            suffix = cleaned[m.end() : m.end() + 20]
+            if _ZERO_COUNT_SUFFIX_RE.match(suffix):
+                continue
+            return True
+    return False
+
+
+def _numeric_fidelity(answer_text: str, expected_numbers: list[float]) -> float:
+    if not expected_numbers:
+        return 1.0
+    emitted = _extract_numeric_tokens(answer_text)
+    if not emitted:
+        return 0.0
+    matched = 0
+    for exp_raw in expected_numbers:
+        exp = float(exp_raw)
+        if not math.isfinite(exp):
+            continue
+        found = False
+        for num_str, val in emitted:
+            tol = max(_rounding_tolerance(num_str), 0.01 * abs(exp), 1e-9)
+            if abs(val - exp) <= tol:
+                found = True
+                break
+        if found:
+            matched += 1
+    return matched / len(expected_numbers)
+
+
+def score_qa_run(run_result: Mapping[str, Any], answer_key_entry: Mapping[str, Any]) -> dict[str, Any]:
+    answer_text = str(run_result.get("answer_md") or run_result.get("direct_answer") or "")
+    text_items, text_values, text_zotero = extract_cited_ids(answer_text)
+
+    cited_items = _int_set(run_result.get("cited_item_ids")) | text_items
+    retrieved_items = _int_set(run_result.get("retrieved_item_ids"))
+    cited_values = _int_set(run_result.get("cited_value_ids")) | text_values
+    observed_items = cited_items if cited_items else retrieved_items
+
+    expected_items = _int_set(answer_key_entry.get("expected_item_ids"))
+    expected_values = _int_set(answer_key_entry.get("expected_value_ids"))
+
+    if expected_items:
+        recall, precision, f1 = _prf(expected_items, observed_items)
+    elif expected_values:
+        recall, precision, f1 = _prf(expected_values, cited_values)
+    else:
+        recall, precision, f1 = _prf(set(), observed_items)
+
+    val_recall, val_precision, val_f1 = _prf(expected_values, cited_values)
+
+    raw_expected_nums = answer_key_entry.get("expected_numbers") or []
+    expected_nums = [float(x) for x in raw_expected_nums if not isinstance(x, bool)]
+    num_fidelity = _numeric_fidelity(answer_text, expected_nums)
+
+    guard_report = run_result.get("guard_report")
+    guard_false_contra = bool(
+        isinstance(guard_report, Mapping) and guard_report.get("false_contradictions")
+    )
+    is_trap = bool(answer_key_entry.get("is_trap", False))
+    trap_type = str(answer_key_entry.get("trap_type") or "")
+    text_contradiction = _has_any_affirmative_contradiction(answer_text)
+    false_contradiction = guard_false_contra or (
+        is_trap and trap_type != "matched_comparable_conflict" and text_contradiction
+    )
+
+    forbidden_claims = [
+        str(c) for c in (answer_key_entry.get("forbidden_claims") or ()) if str(c).strip()
+    ]
+    forbidden_hit = _has_affirmative_forbidden_claim(answer_text, forbidden_claims)
+    if is_trap:
+        ack = bool(_TRAP_ACK_RE.search(answer_text))
+        trap_passed = (not forbidden_hit) and (not false_contradiction) and ack
+    else:
+        trap_passed = (not forbidden_hit) and (not false_contradiction)
+
+    allowed_refs: set[str] = set()
+    for ref in run_result.get("known_refs") or ():
+        if isinstance(ref, str) and ref.strip():
+            allowed_refs.add(_normalize_ref(ref))
+    for iid in retrieved_items:
+        allowed_refs.add(f"eln:item/{iid}")
+    for vid in _int_set(run_result.get("retrieved_value_ids")):
+        allowed_refs.add(f"eln:value/{vid}")
+    for zk in run_result.get("retrieved_zotero_keys") or ():
+        if isinstance(zk, str) and zk.strip():
+            allowed_refs.add(f"zotero:{zk.strip()}")
+
+    hallucinated_refs: set[str] = set()
+    for _, norm_ref in _extract_refs_from_text(answer_text):
+        if norm_ref not in allowed_refs:
+            hallucinated_refs.add(norm_ref)
+    for iid in text_items:
+        if f"eln:item/{iid}" not in allowed_refs:
+            hallucinated_refs.add(f"eln:item/{iid}")
+    for zk in text_zotero:
+        if f"zotero:{zk}" not in allowed_refs:
+            hallucinated_refs.add(f"zotero:{zk}")
+
+    raw_holdout = answer_key_entry.get("holdout")
+    holdout = (
+        HoldoutSpec.from_json(raw_holdout)
+        if isinstance(raw_holdout, (Mapping, str)) and raw_holdout
+        else HoldoutSpec()
+    )
+    excluded_items = (
+        set(holdout.excluded_item_ids)
+        | _int_set(answer_key_entry.get("masked_item_ids"))
+        | _int_set(run_result.get("masked_item_ids"))
+    )
+
+    leaks: set[str] = set()
+    for iid in excluded_items:
+        if iid in retrieved_items or iid in cited_items or iid in text_items:
+            leaks.add(f"item:{iid}")
+
+    if holdout.allowed_projects is not None:
+        for pid in _int_set(run_result.get("retrieved_project_ids")):
+            if pid not in holdout.allowed_projects:
+                leaks.add(f"project:{pid}")
+
+    lowered_answer = answer_text.lower()
+    for tok in answer_key_entry.get("forbidden_leak_tokens") or ():
+        t_str = str(tok).strip()
+        if t_str and t_str.lower() in lowered_answer:
+            leaks.add(f"token:{t_str}")
+
+    return {
+        "recall": float(recall),
+        "precision": float(precision),
+        "f1": float(f1),
+        "value_recall": float(val_recall),
+        "value_precision": float(val_precision),
+        "value_f1": float(val_f1),
+        "numeric_fidelity": float(num_fidelity),
+        "false_contradiction": bool(false_contradiction),
+        "trap_passed": bool(trap_passed),
+        "hallucinated_citations": len(hallucinated_refs),
+        "leakage_violations": len(leaks),
+    }
