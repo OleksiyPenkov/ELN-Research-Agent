@@ -7,7 +7,14 @@ from typing import Any
 
 from eln_agent_v2.config import _parse_command, load_config
 from eln_agent_v2.evaluation.arms import ARMS, DISCOVERY_ARMS, run_discovery_arm, run_qa_arm
-from eln_agent_v2.evaluation.blinded_forms import DEFAULT_BLINDED_ARMS, build_blinded_packets
+from eln_agent_v2.evaluation.blinded_forms import (
+    DEFAULT_BLINDED_ARMS,
+    DEFAULT_TRACK_A_SPOT_ARMS,
+    analyze_dual_reviewer_scores,
+    build_blinded_packets,
+    build_review_bundle,
+    parse_completed_scores,
+)
 from eln_agent_v2.evaluation.campaign import CampaignConfig, run_campaign
 from eln_agent_v2.evaluation.metrics import score_qa_run
 from eln_agent_v2.evaluation.stats import (
@@ -259,6 +266,93 @@ def _cmd_build_packets(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_runs_by_arm(path: Path, *, id_keys: tuple[str, ...]) -> dict[str, dict[str, dict[str, Any]]]:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, list):
+        raise ValueError(f"Expected dict or list of run records in {path}, got {type(raw).__name__}")
+
+    grouped: dict[str, dict[str, dict[str, Any]]] = {}
+    chosen_seed: dict[tuple[str, str], int | None] = {}
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        arm = str(entry.get("arm") or "")
+        if not arm:
+            raise ValueError(f"Run record in {path} is missing 'arm'")
+        item_id = ""
+        for k in id_keys:
+            val = entry.get(k)
+            if val is not None and str(val).strip():
+                item_id = str(val).strip()
+                break
+        if not item_id:
+            raise ValueError(f"Run record in {path} is missing item id ({id_keys})")
+        raw_seed = entry.get("seed")
+        seed_val = int(raw_seed) if isinstance(raw_seed, int) and not isinstance(raw_seed, bool) else None
+        slot = (arm, item_id)
+        if slot not in chosen_seed:
+            grouped.setdefault(arm, {})[item_id] = entry
+            chosen_seed[slot] = seed_val
+            continue
+        prev_seed = chosen_seed[slot]
+        if prev_seed == 1:
+            continue
+        if seed_val == 1 or (seed_val is not None and (prev_seed is None or seed_val < prev_seed)):
+            grouped.setdefault(arm, {})[item_id] = entry
+            chosen_seed[slot] = seed_val
+    return grouped
+
+
+def _cmd_build_review_bundle(args: argparse.Namespace) -> int:
+    track_b_qa_runs = _load_runs_by_arm(Path(args.track_b_qa_runs), id_keys=("question_id", "id"))
+    track_b_questions = json.loads(Path(args.track_b_questions).read_text(encoding="utf-8"))
+    track_b_disc_runs = _load_runs_by_arm(Path(args.track_b_disc_runs), id_keys=("target_id", "id"))
+    track_b_targets = json.loads(Path(args.track_b_targets).read_text(encoding="utf-8"))
+    track_a_qa_runs = _load_runs_by_arm(Path(args.track_a_qa_runs), id_keys=("question_id", "id"))
+    track_a_questions = json.loads(Path(args.track_a_questions).read_text(encoding="utf-8"))
+
+    summary = build_review_bundle(
+        track_b_qa_runs=track_b_qa_runs,
+        track_b_questions=track_b_questions,
+        track_b_disc_runs=track_b_disc_runs,
+        track_b_targets=track_b_targets,
+        track_a_qa_runs=track_a_qa_runs,
+        track_a_questions=track_a_questions,
+        out_dir=Path(args.out_dir),
+        reviewer_id=args.reviewer_id,
+        qa_arms=_parse_arms(args.qa_arms, DEFAULT_BLINDED_ARMS),
+        discovery_arms=_parse_arms(args.discovery_arms, DISCOVERY_ARMS),
+        track_a_arms=_parse_arms(args.track_a_arms, DEFAULT_TRACK_A_SPOT_ARMS),
+        student_blind=bool(args.student_blind),
+        seed=int(args.seed),
+    )
+    serializable = {
+        **summary,
+        "forms_dir": str(summary["forms_dir"]),
+        "csv_path": str(summary["csv_path"]),
+        "xlsx_path": str(summary["xlsx_path"]),
+        "manifest_path": str(summary["manifest_path"]),
+    }
+    print(json.dumps(serializable, indent=2, ensure_ascii=False))
+    return 0
+
+
+def _cmd_score_human(args: argparse.Namespace) -> int:
+    r1_rows = parse_completed_scores(Path(args.r1_sheet), Path(args.r1_manifest))
+    r2_rows = parse_completed_scores(Path(args.r2_sheet), Path(args.r2_manifest))
+    payload = analyze_dual_reviewer_scores(r1_rows, r2_rows, reference_arm=args.reference_arm)
+    out_text = json.dumps(payload, indent=2, ensure_ascii=False)
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(out_text + "\n", encoding="utf-8")
+    else:
+        print(out_text)
+    return 0
+
+
 def _cmd_stats(args: argparse.Namespace) -> int:
     spec = json.loads(Path(args.input).read_text(encoding="utf-8"))
     out: dict[str, Any] = {}
@@ -332,6 +426,37 @@ def build_parser() -> argparse.ArgumentParser:
     p_pkt.add_argument("--student-blind", action="store_true")
     p_pkt.add_argument("--seed", type=int, default=42)
     p_pkt.set_defaults(func=_cmd_build_packets)
+
+    p_bundle = sub.add_parser(
+        "build-review-bundle",
+        help="Build unified 136-form blinded review bundle with Markdown, CSV, and XLSX sheets",
+    )
+    p_bundle.add_argument("--track-b-qa-runs", required=True)
+    p_bundle.add_argument("--track-b-questions", required=True)
+    p_bundle.add_argument("--track-b-disc-runs", required=True)
+    p_bundle.add_argument("--track-b-targets", required=True)
+    p_bundle.add_argument("--track-a-qa-runs", required=True)
+    p_bundle.add_argument("--track-a-questions", required=True)
+    p_bundle.add_argument("--out-dir", required=True)
+    p_bundle.add_argument("--reviewer-id", required=True)
+    p_bundle.add_argument("--qa-arms", default="")
+    p_bundle.add_argument("--discovery-arms", default="")
+    p_bundle.add_argument("--track-a-arms", default="")
+    p_bundle.add_argument("--student-blind", action="store_true")
+    p_bundle.add_argument("--seed", type=int, default=42)
+    p_bundle.set_defaults(func=_cmd_build_review_bundle)
+
+    p_human = sub.add_parser(
+        "score-human",
+        help="Parse dual-reviewer CSV/XLSX sheets and compute agreement and hypothesis tests",
+    )
+    p_human.add_argument("--r1-sheet", required=True)
+    p_human.add_argument("--r1-manifest", required=True)
+    p_human.add_argument("--r2-sheet", required=True)
+    p_human.add_argument("--r2-manifest", required=True)
+    p_human.add_argument("--reference-arm", default="V2_guarded")
+    p_human.add_argument("--out", default="")
+    p_human.set_defaults(func=_cmd_score_human)
 
     p_stats = sub.add_parser("stats", help="Compute exact statistical tests from JSON input")
     p_stats.add_argument("--input", required=True)
