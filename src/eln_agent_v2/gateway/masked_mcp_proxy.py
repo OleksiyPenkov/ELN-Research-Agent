@@ -111,19 +111,20 @@ def _item_id_of(record: Mapping[str, Any], *, allow_generic_id: bool = True) -> 
     keys = ("item_id", "id") if allow_generic_id else ("item_id",)
     for key in keys:
         val = _as_int(record.get(key))
-        if val is not None:
+        if val is not None and val > 0:
             return val
     return None
 
 
 def _project_id_of(record: Mapping[str, Any]) -> int | None:
-    return _as_int(record.get("project_id"))
+    val = _as_int(record.get("project_id"))
+    return val if val is not None and val > 0 else None
 
 
 def _folder_id_of(record: Mapping[str, Any]) -> int | None:
     for key in ("folder_id", "target_folder_id"):
         val = _as_int(record.get(key))
-        if val is not None:
+        if val is not None and val > 0:
             return val
     return None
 
@@ -477,7 +478,7 @@ class MaskedMcpProxy:
                         self._series_meta[sid] = dict(s)
 
     def _is_item_hidden(self, item_id: int | None) -> bool:
-        if item_id is None:
+        if item_id is None or item_id <= 0:
             return False
         self._ensure_index()
         if item_id in self._hidden_item_ids:
@@ -493,7 +494,7 @@ class MaskedMcpProxy:
         return False
 
     def _is_file_hidden(self, file_id: int | None) -> bool:
-        if file_id is None:
+        if file_id is None or file_id <= 0:
             return False
         self._ensure_index()
         if file_id not in self._file_to_item:

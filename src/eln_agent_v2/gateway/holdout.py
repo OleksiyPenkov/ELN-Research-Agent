@@ -130,7 +130,16 @@ def parse_date_value(raw: Any) -> date | None:
 
 
 def parse_record_date(record: Mapping[str, Any]) -> date | None:
-    for key in ("experiment_date", "date", "recorded_at", "created_at", "timestamp", "updated_at"):
+    for key in (
+        "experiment_date",
+        "date",
+        "recorded_at",
+        "created_at",
+        "created_date",
+        "timestamp",
+        "updated_at",
+        "modified_date",
+    ):
         parsed = parse_date_value(record.get(key))
         if parsed is not None:
             return parsed

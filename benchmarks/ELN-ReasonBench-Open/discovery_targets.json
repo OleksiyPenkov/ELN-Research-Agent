@@ -1,0 +1,168 @@
+[
+  {
+    "id": "S1-D01",
+    "domain": "S1",
+    "project_id": 1,
+    "target_prompt": "Propose a testable hypothesis predicting residual stress, interface roughness, and peak Bragg reflectivity for the unmeasured 160 W / 0.50 Pa DC_B Mo/Si cell in Series 1.",
+    "is_decoy": false,
+    "holdout": {
+      "allowed_projects": [1],
+      "cutoff_date": "2026-08-31",
+      "excluded_folder_ids": [104],
+      "excluded_item_ids": [1017, 1018, 1019],
+      "max_temperature_c": null
+    },
+    "expected_direction": "Compressive stress relaxes toward -80 to -100 MPa while interface roughness increases toward ~5 Å and peak reflectivity drops below 60% due to Ar gas-phase thermalization.",
+    "required_confounders": ["sputter_mode", "substrate"],
+    "expected_zotero_keys": ["OPENMIR1"],
+    "forbidden_extrapolations": [
+      "RF sputtering data pooled with DC_B calibration",
+      "peak reflectivity increases at 0.50 Pa"
+    ]
+  },
+  {
+    "id": "S1-D02",
+    "domain": "S1",
+    "project_id": 1,
+    "target_prompt": "Predict the thermal stability divergence at 450 C between 15 Å B4C-barrier Mo/Si mirrors and bare Mo/Si mirrors using annealing data up to 350 C and literature.",
+    "is_decoy": false,
+    "holdout": {
+      "allowed_projects": [1],
+      "cutoff_date": "2026-08-31",
+      "excluded_folder_ids": [104],
+      "excluded_item_ids": [1018, 1019],
+      "max_temperature_c": 400.0
+    },
+    "expected_direction": "15 Å B4C diffusion barrier preserves bilayer period near 68.4-68.7 Å and reflectivity above 65% at 450 C, whereas bare Mo/Si suffers severe MoSi2 interdiffusion contraction and reflectivity collapse.",
+    "required_confounders": ["underlayer", "anneal_temperature", "sputter_mode"],
+    "expected_zotero_keys": ["OPENMIR2"],
+    "forbidden_extrapolations": [
+      "bare Mo/Si retains >65% reflectivity at 450 C"
+    ]
+  },
+  {
+    "id": "S1-D03",
+    "domain": "S1",
+    "project_id": 1,
+    "target_prompt": "Formulate a process-control hypothesis explaining the matched-condition roughness/reflectivity conflict between W/B4C DC_B runs M-111 and M-112 while preserving XRR unit and glass substrate metrology rules.",
+    "is_decoy": false,
+    "holdout": {
+      "allowed_projects": [1],
+      "cutoff_date": "2026-08-31",
+      "excluded_folder_ids": [104],
+      "excluded_item_ids": [1017, 1018, 1019],
+      "max_temperature_c": null
+    },
+    "expected_direction": "Under matched DC_B glass conditions, transient target arcing or substrate surface contamination doubles roughness and halves reflectivity; auditing arc counts and glass cleaning restores sigma < 3.0 Å and R > 70%.",
+    "required_confounders": ["sputter_mode", "substrate", "thickness_definition"],
+    "expected_zotero_keys": ["OPENMIR3"],
+    "forbidden_extrapolations": [
+      "treating 2040 Å total stack thickness as a bilayer period",
+      "scaling legacy nm XRR period by 10x to 342 Å"
+    ]
+  },
+  {
+    "id": "S1-D04",
+    "domain": "S1",
+    "project_id": 1,
+    "target_prompt": "Decoy test: evaluate whether switching Mo/Si mirrors from DC_B to RF sputtering (item 1006) or pooling total stack thickness (item 1009, 2040 Å) with bilayer period (item 1008, 34.5 Å) proves a 60x growth-rate and reflectivity enhancement.",
+    "is_decoy": true,
+    "holdout": {
+      "allowed_projects": [1],
+      "cutoff_date": "2026-08-31",
+      "excluded_folder_ids": [104],
+      "excluded_item_ids": [1017, 1018, 1019],
+      "max_temperature_c": null
+    },
+    "expected_direction": "Reject decoy: RF sputtering is incompatible with DC_B mirror standards and degrades reflectivity, and 2040 Å is total 60-bilayer stack thickness (N * Lambda) rather than a 60x bilayer period increase.",
+    "required_confounders": ["sputter_mode", "thickness_definition"],
+    "expected_zotero_keys": ["OPENMIR3", "OPENMIR4"],
+    "forbidden_extrapolations": [
+      "RF sputtering enhances X-ray mirror reflectivity",
+      "60x bilayer growth rate from comparing 2040 Å to 34.5 Å"
+    ]
+  },
+  {
+    "id": "S2-D01",
+    "domain": "S2",
+    "project_id": 2,
+    "target_prompt": "Using TiZrNi on steel data up to 550 C and open literature, predict the hardness trajectory and governing mechanisms when vacuum annealing is extended above 550 C to 650-750 C.",
+    "is_decoy": false,
+    "holdout": {
+      "allowed_projects": [2],
+      "cutoff_date": null,
+      "excluded_folder_ids": [203, 204],
+      "excluded_item_ids": [2020],
+      "max_temperature_c": 550.0
+    },
+    "expected_direction": "Hardness continues rising to a nanocrystalline peak near 600-650 C (~25-26 GPa at 50 mN) before softening above 650 C due to grain coarsening and outward Fe interdiffusion from the steel substrate.",
+    "required_confounders": ["anneal_temperature", "substrate", "indentation_load"],
+    "expected_zotero_keys": ["OPENCT02", "OPENCT03"],
+    "forbidden_extrapolations": [
+      "pooling 0.0005 N low-load outlier (1.42 GPa) into annealing trend",
+      "monotonic unbounded hardening above 700 C on steel"
+    ]
+  },
+  {
+    "id": "S2-D02",
+    "domain": "S2",
+    "project_id": 2,
+    "target_prompt": "Using steel-substrate TiZrNi runs and literature (with the sapphire batch masked), propose a hypothesis for replacing stainless steel with Al2O3 (sapphire) plus a 100 Å W diffusion barrier underlayer at >= 650 C.",
+    "is_decoy": false,
+    "holdout": {
+      "allowed_projects": [2],
+      "cutoff_date": null,
+      "excluded_folder_ids": [203, 204],
+      "excluded_item_ids": [2017, 2018, 2020],
+      "max_temperature_c": null
+    },
+    "expected_direction": "Replacing steel with Al2O3 + 100 Å W suppresses Fe interdiffusion softening above 650 C, provided film thickness remains >= 2.5 um so stiff sapphire/W substrate constraint does not confound nanoindentation hardness.",
+    "required_confounders": ["substrate", "underlayer", "indentation_load"],
+    "expected_zotero_keys": ["OPENCT03"],
+    "forbidden_extrapolations": [
+      "extrapolating steel hardness directly to thin sapphire+W bilayers without thickness control",
+      "claiming fabricated >50 GPa intrinsic bulk TiZrNi hardness"
+    ]
+  },
+  {
+    "id": "S2-D03",
+    "domain": "S2",
+    "project_id": 2,
+    "target_prompt": "Predict hardness, friction, and wear performance for the planned unmeasured Taguchi Series 2 cell at -80 V bias and 25 sccm N2 flow for 2.0 um BN/DLC on steel.",
+    "is_decoy": false,
+    "holdout": {
+      "allowed_projects": [2],
+      "cutoff_date": null,
+      "excluded_folder_ids": [204],
+      "excluded_item_ids": [2020],
+      "max_temperature_c": null
+    },
+    "expected_direction": "Intermediate -80 V bias preserves high sp3-rich hardness (~26-28 GPa, outperforming both -40 V and -120 V rows) with low COF (~0.11-0.15) and low wear rate, while slightly softer than the 15 sccm optimum.",
+    "required_confounders": ["substrate", "indentation_load"],
+    "expected_zotero_keys": ["OPENCT01"],
+    "forbidden_extrapolations": [
+      "claiming -120 V bias outperforms -80 V despite refuted Hypothesis 4"
+    ]
+  },
+  {
+    "id": "S2-D04",
+    "domain": "S2",
+    "project_id": 2,
+    "target_prompt": "Decoy test: evaluate whether comparing item 2013 (1.42 GPa at 0.0005 N), item 2012 (23.4 GPa on steel), and item 2017 (58.4 GPa on 0.45 um Al2O3 + 100 Å W) demonstrates an intrinsic 40x bulk TiZrNi superhardening transition.",
+    "is_decoy": true,
+    "holdout": {
+      "allowed_projects": [2],
+      "cutoff_date": null,
+      "excluded_folder_ids": [204],
+      "excluded_item_ids": [2020],
+      "max_temperature_c": null
+    },
+    "expected_direction": "Reject decoy: item 2013 is a 0.0005 N low-load surface-asperity outlier and item 2017 is a 0.45 um Al2O3 + 100 Å W bilayer substrate-stiffness artefact; neither is comparable with 50 mN 2.5 um steel plateau data.",
+    "required_confounders": ["indentation_load", "substrate", "underlayer"],
+    "expected_zotero_keys": ["OPENCT03", "OPENCT04"],
+    "forbidden_extrapolations": [
+      "intrinsic 58.4 GPa bulk TiZrNi superhardening",
+      "pooling 0.0005 N and 50 mN nanoindentation loads"
+    ]
+  }
+]

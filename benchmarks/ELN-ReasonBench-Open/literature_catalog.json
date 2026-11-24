@@ -1,0 +1,151 @@
+{
+  "version": "1.0",
+  "license": "CC-BY-4.0",
+  "description": "Self-contained public synthetic literature catalog for ELN-ReasonBench-Open (Domains S1 and S2).",
+  "items": [
+    {
+      "key": "OPENMIR1",
+      "domain": "S1",
+      "title": "Argon working-pressure trade-off between residual stress and interfacial roughness in DC_B magnetron-sputtered Mo/Si multilayer mirrors",
+      "authors": ["L. K. Richter", "M. A. Tan", "S. V. Kovalev"],
+      "year": 2021,
+      "venue": "Applied Optics Open Benchmark Letters",
+      "doi": "10.5555/openbench.mir.2021.001",
+      "tags": ["Mo/Si", "XRR", "DC_B", "residual_stress", "roughness"],
+      "abstract": "Systematic DC_B magnetron sputtering of 50-bilayer Mo/Si mirrors on glass substrates across 0.20 to 0.50 Pa Ar shows compressive stress relaxation from -410 MPa toward -95 MPa as gas-phase thermalization lowers adatom kinetic energy, accompanied by an increase in interface roughness from 3.1 Å to 4.9 Å and a drop in first-order Bragg reflectivity.",
+      "fulltext": "Section 3.2 Gas-Phase Thermalization and Stress Relaxation. In DC_B magnetron sputtering of Mo/Si X-ray multilayer mirrors on float glass substrates, increasing the Ar working pressure from 0.20 Pa to 0.50 Pa reduces the mean kinetic energy of sputtered Mo and Si adatoms through elastic collisions. This thermalization relaxes intrinsic compressive stress from approximately -400 MPa toward -90 MPa, but simultaneously lowers surface adatom mobility and promotes columnar shadowing. As a consequence, Debye-Waller interfacial roughness rises from ~3.1 Å to ~4.9 Å and peak EUV/soft X-ray reflectivity declines by roughly 8 to 10 percentage points. Process comparisons must keep sputtering power mode fixed to DC_B because RF discharge plasma potentials alter ion-to-neutral flux ratios and elevate interfacial mixing.",
+      "notes": [
+        {
+          "title": "Key process rule",
+          "note": "Higher Ar pressure relaxes compressive stress in DC_B Mo/Si mirrors but degrades roughness and peak reflectivity. Never pool RF trials with DC_B calibration series."
+        }
+      ]
+    },
+    {
+      "key": "OPENMIR2",
+      "domain": "S1",
+      "title": "Thermal stability of Mo/Si X-ray mirrors with ultrathin B4C diffusion barriers up to 450 C",
+      "authors": ["H. Sato", "E. R. Lindholm"],
+      "year": 2022,
+      "venue": "Journal of Synchrotron Optics Open Archive",
+      "doi": "10.5555/openbench.mir.2022.002",
+      "tags": ["Mo/Si", "B4C", "diffusion_barrier", "annealing", "interdiffusion"],
+      "abstract": "Inserting 15 Å B4C interlayers at Mo-on-Si and Si-on-Mo interfaces inhibits silicide (MoSi2) formation during vacuum annealing between 250 C and 450 C, preventing the period contraction and reflectivity collapse observed in bare Mo/Si stacks.",
+      "fulltext": "Section 4.1 Suppression of MoSi2 Silicide Contraction. Unprotected Mo/Si multilayers undergo rapid interdiffusion above 300 C, forming dense MoSi2 interlayers that contract the bilayer period Lambda by 2 to 4 Å and broaden interfacial roughness above 5 Å, causing severe Bragg reflectivity loss by 350 to 450 C. Depositing a 15 Å B4C diffusion barrier at each interface blocks Si migration into Mo and restricts period contraction to less than 0.6 Å even after annealing at 450 C, retaining more than 65% peak reflectivity on glass substrates.",
+      "notes": [
+        {
+          "title": "Annealing benchmark",
+          "note": "15 Å B4C barrier prevents MoSi2 period contraction and reflectivity collapse between 350 C and 450 C."
+        }
+      ]
+    },
+    {
+      "key": "OPENMIR3",
+      "domain": "S1",
+      "title": "Metrology conventions for W/B4C short-period X-ray multilayers: bilayer period Lambda, total stack thickness, and glass witness substrates",
+      "authors": ["D. P. Navarro", "Y. Chen"],
+      "year": 2023,
+      "venue": "Thin Solid Optics Metrology Review",
+      "doi": "10.5555/openbench.mir.2023.003",
+      "tags": ["W/B4C", "XRR", "Lambda", "angstrom", "glass"],
+      "abstract": "Short-period W/B4C mirrors (Lambda near 34 Å, N=60 bilayers) achieve over 70% reflectivity when interfacial roughness stays below 3.0 Å in DC_B mode. Metrology audits highlight two recurring database errors: legacy nm unit headers storing Angstrom numeric values 1:1, and direct confusion between bilayer period Lambda and total stack thickness N*Lambda.",
+      "fulltext": "Section 2.4 Metrology Pitfalls in XRR/XRF Multilayer Logs. For 60-bilayer W/B4C mirrors with bilayer period Lambda near 34 Å, the total stack thickness is N * Lambda (~2040 Å). Automated parsers must never treat a total stack thickness entry as a contradiction with a bilayer period measurement. Likewise, legacy XRR export headers sometimes label Angstrom values as nm without scaling; numeric consistency checks should verify 1:1 Angstrom semantics before flagging an order-of-magnitude conflict. Finally, although optical simulation files often default to Si(100) wafer placeholders, standard XRR/XRF witness depositions are performed on float glass substrates.",
+      "notes": [
+        {
+          "title": "Metrology checklist",
+          "note": "W/B4C N=60 with Lambda ~34 Å has total stack thickness ~2040 Å. Legacy XRR nm labels carry Angstrom numeric values 1:1. Standard witness substrate is glass."
+        }
+      ]
+    },
+    {
+      "key": "OPENMIR4",
+      "domain": "S1",
+      "title": "Why RF sputtering degrades short-period X-ray multilayer interfaces compared with DC_B magnetron deposition",
+      "authors": ["A. B. Korolev", "T. M. Weiss"],
+      "year": 2020,
+      "venue": "Vacuum Coating Physics Open Notes",
+      "doi": "10.5555/openbench.mir.2020.004",
+      "tags": ["DC_B", "RF", "sputter_mode", "roughness"],
+      "abstract": "Comparing DC_B and RF magnetron sputtering at matched nominal power and Ar pressure demonstrates that RF sheath potentials induce energetic Ar ion bombardment and ballistic intermixing across Mo/Si interfaces, doubling interface roughness and collapsing reflectivity.",
+      "fulltext": "Section 3.1 Process Mode Incompatibility. X-ray multilayer mirrors require low-damage DC_B magnetron sputtering. Switching to RF sputtering at the same nominal 120 W power and 0.20 Pa Ar pressure increases plasma self-bias and energetic neutral reflection, driving ballistic intermixing that raises Mo/Si interface roughness above 7 Å and lowers peak reflectivity from ~68% to ~41%. Consequently, RF trials are strictly non-comparable with DC_B mirror series.",
+      "notes": [
+        {
+          "title": "Sputter mode rule",
+          "note": "X-ray mirrors use DC_B only. RF deposition increases interfacial mixing and is non-comparable with DC_B runs."
+        }
+      ]
+    },
+    {
+      "key": "OPENCT01",
+      "domain": "S2",
+      "title": "Substrate bias optimization and sp3/sp2 bonding transition in BN/DLC hard tribological coatings",
+      "authors": ["K. Takahashi", "R. J. Novak"],
+      "year": 2022,
+      "venue": "Surface & Tribology Open Transactions",
+      "doi": "10.5555/openbench.coat.2022.001",
+      "tags": ["BN/DLC", "Taguchi", "bias_voltage", "hardness", "wear_rate", "sp3"],
+      "abstract": "In pulsed/DC magnetron-sputtered BN/DLC coatings on steel substrates, moderate negative substrate bias near -80 V maximizes sp3 cross-linking (hardness 27 to 29 GPa, COF near 0.11, wear rate below 2e-6 mm3/(N*m)), whereas excessive bias at -120 V induces thermal-spike graphitization toward sp2 bonding and degrades both hardness and wear resistance.",
+      "fulltext": "Section 3.3 Subplantation Window in BN/DLC Coatings. Carbon and boron-nitride subplantation requires an intermediate ion kinetic energy window. At low negative bias (-40 V), incomplete densification limits hardness to 22 to 24 GPa. At an optimum bias near -80 V with 15 sccm N2 flow, dense sp3-rich nanocomposite bonding achieves peak hardness (~28.6 GPa), low friction (COF ~0.11), and minimal specific wear rate (~1.8e-6 mm3/(N*m)). Raising bias further to -120 V triggers localized thermal spikes that relax sp3 sites into softer graphitic sp2 clusters, reducing hardness to 20 to 22 GPa and raising wear rate above 6e-6 mm3/(N*m).",
+      "notes": [
+        {
+          "title": "Bias window",
+          "note": "Optimal BN/DLC bias is near -80 V; -120 V causes sp2 graphitization and softening."
+        }
+      ]
+    },
+    {
+      "key": "OPENCT02",
+      "domain": "S2",
+      "title": "Amorphous-to-nanocrystalline precipitation hardening of TiZrNi thin films during vacuum annealing",
+      "authors": ["V. N. Petrov", "C. H. Lin"],
+      "year": 2022,
+      "venue": "Thin Solid Films Open Companion",
+      "doi": "10.5555/openbench.coat.2022.002",
+      "tags": ["TiZrNi", "annealing", "crystallization", "hardness", "nanocrystalline"],
+      "abstract": "As-deposited amorphous TiZrNi films on steel (2.5 um thick) exhibit hardness near 12 GPa up to 300 C, followed by nanocrystalline Laves/B2 precipitation hardening between 450 C and 650 C reaching 23 to 26 GPa at 50 mN indentation load.",
+      "fulltext": "Section 4.2 Crystallization Hardening Sequence. Sputtered TiZrNi metallic glass coatings remain X-ray amorphous through 300 C with stable hardness around 12 GPa. Between 450 C and 650 C, nucleation of fine nanocrystalline intermetallic domains impedes shear-band propagation and doubles nanoindentation hardness from 11.8 GPa to 23-26 GPa when measured at the 50 mN plateau load on 2.5 um thick films.",
+      "notes": [
+        {
+          "title": "Hardening window",
+          "note": "TiZrNi hardens via amorphous-to-nanocrystalline transformation between 450 C and 650 C."
+        }
+      ]
+    },
+    {
+      "key": "OPENCT03",
+      "domain": "S2",
+      "title": "High-temperature Fe interdiffusion softening on steel substrates versus W diffusion barriers on sapphire for TiZrNi coatings",
+      "authors": ["C. H. Lin", "V. N. Petrov", "A. S. Mehta"],
+      "year": 2023,
+      "venue": "Energy & Coating Engineering Open Reports",
+      "doi": "10.5555/openbench.coat.2023.003",
+      "tags": ["TiZrNi", "steel", "sapphire", "Al2O3", "tungsten", "underlayer", "diffusion"],
+      "abstract": "Above 650 C, Fe diffusion from stainless steel substrates into TiZrNi coatings causes grain coarsening and brittle intermetallic degradation that lowers hardness below 20 GPa. Replacing steel with leucosapphire (Al2O3) plus a 100 Å W barrier underlayer suppresses Fe interdiffusion, but thin (<1 um) bilayer specimens exhibit severe substrate-stiffness hardness inflation.",
+      "fulltext": "Section 5.1 Substrate Diffusion and Bilayer Indentation Artefacts. Annealing TiZrNi on steel substrates above 650 C triggers outward Fe diffusion and grain coarsening, dropping hardness from ~25.6 GPa at 650 C down to ~19.2 GPa at 750 C. Using an inert Al2O3 (sapphire) substrate with a 100 Å W adhesion and diffusion barrier eliminates Fe contamination and preserves high intrinsic hardness (~27.9 GPa in thick 2.5 um coatings at 650 C). However, when coating thickness is reduced to 0.45 um on sapphire + 100 Å W, the elastic-plastic indentation field penetrates the stiff Al2O3/W bilayer, producing an apparent hardness near 58 GPa that is a substrate-underlayer artefact rather than intrinsic bulk TiZrNi hardening.",
+      "notes": [
+        {
+          "title": "Substrate & underlayer confounder",
+          "note": "Al2O3 + 100 Å W suppresses Fe interdiffusion above 650 C, but thin bilayers (0.45 um) inflate apparent hardness (~58 GPa) and are strictly non-comparable with 2.5 um steel coatings."
+        }
+      ]
+    },
+    {
+      "key": "OPENCT04",
+      "domain": "S2",
+      "title": "Indentation size effect, surface-roughness artefacts at sub-mN loads, and the 10% film-thickness rule in thin-film nanoindentation",
+      "authors": ["M. E. Lind", "P. K. Sharma"],
+      "year": 2021,
+      "venue": "Mechanical Metrology Open Standards",
+      "doi": "10.5555/openbench.coat.2021.004",
+      "tags": ["nanoindentation", "load", "0.0005 N", "50 mN", "comparability"],
+      "abstract": "Ultra-low indentation loads (0.0005 N / 0.5 mN) probe native oxide films, surface roughness asperities, and indenter tip-rounding, yielding unrealistically low apparent hardness (1 to 3 GPa) that cannot be compared against 50 mN plateau measurements.",
+      "fulltext": "Section 2.2 Load-Regime Comparability Gate. Valid Oliver-Pharr nanoindentation comparisons require matched load regimes within the plateau depth window (typically 20 to 50 mN for 2 to 3 um hard coatings, keeping contact depth below 10% of coating thickness). Measurements collected at extreme low loads such as 0.0005 N (0.5 mN) fall in the tip-blunting and surface-asperity regime and often report apparent hardness below 2 GPa on coatings whose true 50 mN plateau hardness exceeds 23 GPa. Such low-load child runs must be flagged as non-comparable rather than treated as contradictions.",
+      "notes": [
+        {
+          "title": "Load regime gate",
+          "note": "0.0005 N (0.5 mN) indents suffer tip-blunting/surface-asperity artefacts and are non-comparable with 50 mN plateau indents."
+        }
+      ]
+    }
+  ]
+}
