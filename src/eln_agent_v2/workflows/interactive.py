@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +42,100 @@ _SYNTHESIS_SCHEMA: dict[str, Any] = {
 _THICKNESS_KEYS = frozenset({"layer_thickness", "multilayer_period", "coating_thickness"})
 _X_TREND_CANDIDATES = ("anneal_temperature", "indentation_load", "coating_thickness")
 
+_EXPLICIT_ITEM_TAG_RE = re.compile(r"\[?\beln:item/(\d+)\b\]?", re.IGNORECASE)
+_EXPLICIT_SINGLE_ITEM_RE = re.compile(r"\bitem\s*#?\s*(\d+)\b", re.IGNORECASE)
+_EXPLICIT_ITEMS_CLAUSE_RE = re.compile(
+    r"\bitems\s+((?:\d+(?:\s*[-\u2013\u2014]\s*\d+)?(?:\s*(?:,|and|vs\.?)\s*)?)+)",
+    re.IGNORECASE,
+)
+_ITEM_RANGE_OR_NUM_RE = re.compile(r"(\d+)\s*[-\u2013\u2014]\s*(\d+)|(\d+)")
+_CODE_HASH_RE = re.compile(r"#[A-Za-z0-9][A-Za-z0-9_-]*")
+_CODE_HYPHEN_RE = re.compile(r"\b[A-Za-z]{1,6}(?:-[A-Za-z0-9]+)+\b")
+_CODE_DATE_ALPHA_RE = re.compile(r"\b\d{4,}[A-Za-z][A-Za-z0-9]*\b")
+_TITLE_TOKEN_SPLIT_RE = re.compile(r"[\s,;()\[\]:]+")
+
+_BROAD_INTENT_RE = re.compile(
+    r"\b(?:"
+    r"compar(?:e|ed|es|ing|ison|isons)"
+    r"|trends?"
+    r"|averag(?:e|ed|es|ing)"
+    r"|mean"
+    r"|std"
+    r"|correlat(?:e|ed|es|ing|ion|ions)"
+    r"|slopes?"
+    r"|series"
+    r"|taguchi"
+    r"|across"
+    r"|all"
+    r"|between"
+    r"|versus"
+    r"|vs"
+    r"|traps?"
+    r"|conflict(?:s|ed|ing)?"
+    r"|contradict(?:s|ed|ing|ion|ions|ory)?"
+    r"|planned"
+    r"|unmeasured"
+    r"|batch(?:es)?"
+    r"|anneal(?:ed|ing|s)?"
+    r"|temperatures?"
+    r"|pressures?"
+    r"|powers?"
+    r"|substrates?"
+    r"|underlayers?"
+    r"|zotero"
+    r"|literature"
+    r"|papers?"
+    r")\b",
+    re.IGNORECASE,
+)
+_SERIES_INTENT_RE = re.compile(r"\b(?:series|taguchi|planned|unmeasured)\b", re.IGNORECASE)
+_HYPOTHESIS_INTENT_RE = re.compile(r"\bhypothes(?:is|es)\b", re.IGNORECASE)
+_LEX_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/\-]*")
+_LEX_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "between",
+        "by",
+        "can",
+        "did",
+        "do",
+        "does",
+        "eln",
+        "for",
+        "from",
+        "how",
+        "in",
+        "is",
+        "it",
+        "item",
+        "items",
+        "much",
+        "of",
+        "on",
+        "or",
+        "that",
+        "the",
+        "this",
+        "to",
+        "using",
+        "was",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "with",
+    }
+)
+_PLANNED_ROW_STATES = frozenset({"missing", "planned", "pending", "todo", "empty", "untested", "open"})
+_COMPLETED_ROW_STATES = frozenset({"completed", "complete", "done", "measured", "finished"})
+
 
 @dataclass
 class InteractiveV2Result:
@@ -58,6 +154,495 @@ class InteractiveV2Result:
 
 def _load_prompt_template() -> str:
     return PROMPT_PATH.read_text(encoding="utf-8")
+
+
+def _coerce_int(val: Any) -> int | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _item_id_of(item: Mapping[str, Any]) -> int | None:
+    raw = item.get("id") if "id" in item else item.get("item_id")
+    return _coerce_int(raw)
+
+
+def _extract_nested_item_ids(value: Any, out: set[int]) -> None:
+    if isinstance(value, Mapping):
+        iid = _coerce_int(value.get("item_id"))
+        if iid is not None and iid > 0:
+            out.add(iid)
+        for v in value.values():
+            if isinstance(v, (Mapping, list)):
+                _extract_nested_item_ids(v, out)
+    elif isinstance(value, list):
+        for elem in value:
+            _extract_nested_item_ids(elem, out)
+
+
+def _extract_series_rows(series_entry: Mapping[str, Any]) -> list[dict[str, Any]]:
+    table = series_entry.get("table")
+    if isinstance(table, list):
+        return [dict(r) for r in table if isinstance(r, Mapping)]
+    if isinstance(table, Mapping):
+        for key in ("rows", "points", "slots", "entries", "items", "cells"):
+            val = table.get(key)
+            if isinstance(val, list):
+                return [dict(r) for r in val if isinstance(r, Mapping)]
+    for key in ("rows", "slots", "points", "cells"):
+        val = series_entry.get(key)
+        if isinstance(val, list):
+            return [dict(r) for r in val if isinstance(r, Mapping)]
+    return []
+
+
+def _extract_series_item_ids(series_entry: Mapping[str, Any]) -> set[int]:
+    ids: set[int] = set()
+    if isinstance(series_entry.get("item_ids"), list):
+        for elem in series_entry["item_ids"]:
+            eid = _coerce_int(elem)
+            if eid is not None and eid > 0:
+                ids.add(eid)
+    for row in _extract_series_rows(series_entry):
+        _extract_nested_item_ids(row, ids)
+    return ids
+
+
+def _extract_hypothesis_item_ids(hyp: Mapping[str, Any]) -> set[int]:
+    ids: set[int] = set()
+    scalar = _coerce_int(hyp.get("item_id"))
+    if scalar is not None and scalar > 0:
+        ids.add(scalar)
+    if isinstance(hyp.get("item_ids"), list):
+        for elem in hyp["item_ids"]:
+            eid = _coerce_int(elem)
+            if eid is not None and eid > 0:
+                ids.add(eid)
+    for key in ("runs", "evidence", "items"):
+        entries = hyp.get(key)
+        if isinstance(entries, list):
+            for entry in entries:
+                if isinstance(entry, Mapping):
+                    raw = entry.get("id") if (key == "items" and "id" in entry) else entry.get("item_id")
+                    eid = _coerce_int(raw)
+                    if eid is not None and eid > 0:
+                        ids.add(eid)
+    return ids
+
+
+def _extract_explicit_item_ids(question: str, items_by_id: dict[int, dict[str, Any]]) -> set[int]:
+    matched: set[int] = set()
+    for pat in (_EXPLICIT_ITEM_TAG_RE, _EXPLICIT_SINGLE_ITEM_RE):
+        for m in pat.finditer(question):
+            iid = _coerce_int(m.group(1))
+            if iid is not None and iid in items_by_id:
+                matched.add(iid)
+
+    for cm in _EXPLICIT_ITEMS_CLAUSE_RE.finditer(question):
+        for rm in _ITEM_RANGE_OR_NUM_RE.finditer(cm.group(1)):
+            if rm.group(1) and rm.group(2):
+                start, end = int(rm.group(1)), int(rm.group(2))
+                if 0 < end - start <= 20:
+                    for iid in range(start, end + 1):
+                        if iid in items_by_id:
+                            matched.add(iid)
+            elif rm.group(3):
+                iid = int(rm.group(3))
+                if iid in items_by_id:
+                    matched.add(iid)
+
+    hash_codes = {m.group(0).casefold() for m in _CODE_HASH_RE.finditer(question)}
+    date_codes = {m.group(0).casefold() for m in _CODE_DATE_ALPHA_RE.finditer(question)}
+    hyphen_tokens = {m.group(0).casefold() for m in _CODE_HYPHEN_RE.finditer(question)}
+    q_low = question.casefold()
+
+    for iid, item in items_by_id.items():
+        title = str(item.get("title") or "").strip()
+        name = str(item.get("name") or "").strip()
+        code = str(item.get("code") or "").strip()
+        item_tokens: set[str] = set()
+        lead_tokens: set[str] = set()
+        for text in (title, name, code):
+            if not text:
+                continue
+            parts = [p.strip(".,!?").casefold() for p in _TITLE_TOKEN_SPLIT_RE.split(text) if p.strip(".,!?")]
+            if parts:
+                lead_tokens.add(parts[0])
+                item_tokens.update(parts)
+
+        if (hash_codes & item_tokens) or (date_codes & item_tokens):
+            matched.add(iid)
+            continue
+
+        matched_hyphen = False
+        for htok in hyphen_tokens:
+            if htok in item_tokens and (any(ch.isdigit() for ch in htok) or htok in lead_tokens):
+                matched_hyphen = True
+                break
+        if matched_hyphen:
+            matched.add(iid)
+            continue
+
+        for full_label in (title, name, code):
+            if len(full_label) >= 4:
+                pat = re.compile(rf"(?<![A-Za-z0-9]){re.escape(full_label)}(?![A-Za-z0-9])", re.IGNORECASE)
+                if pat.search(q_low):
+                    matched.add(iid)
+                    break
+
+    return matched
+
+
+def _tokenize_lexical(text: str) -> set[str]:
+    tokens: set[str] = set()
+    for m in _LEX_TOKEN_RE.finditer(text.casefold()):
+        raw = m.group(0).strip(".,;:/-")
+        if not raw:
+            continue
+        for part in (raw, *re.split(r"[/\-]+", raw)):
+            cleaned = part.strip(".,;:")
+            if not cleaned or cleaned in _LEX_STOPWORDS:
+                continue
+            if len(cleaned) >= 2 or cleaned in {"w", "c", "n"}:
+                tokens.add(cleaned)
+    return tokens
+
+
+def _item_lexical_tokens(item: Mapping[str, Any]) -> tuple[set[str], set[str]]:
+    head_parts: list[str] = []
+    for key in ("title", "name", "material"):
+        val = item.get(key)
+        if isinstance(val, str) and val.strip():
+            head_parts.append(val)
+    raw_tags = item.get("tags")
+    if isinstance(raw_tags, list):
+        for tag in raw_tags:
+            if isinstance(tag, str) and tag.strip():
+                head_parts.append(tag)
+            elif isinstance(tag, Mapping):
+                tname = str(tag.get("name") or tag.get("tag") or "").strip()
+                if tname:
+                    head_parts.append(tname)
+
+    body_parts: list[str] = []
+    for key in ("description", "properties", "notes"):
+        val = item.get(key)
+        if isinstance(val, str) and val.strip():
+            body_parts.append(val)
+        elif isinstance(val, list):
+            for elem in val:
+                if isinstance(elem, str) and elem.strip():
+                    body_parts.append(elem)
+                elif isinstance(elem, Mapping):
+                    txt = elem.get("text") or elem.get("content") or elem.get("note")
+                    if isinstance(txt, str) and txt.strip():
+                        body_parts.append(txt)
+
+    return _tokenize_lexical(" ".join(head_parts)), _tokenize_lexical(" ".join(body_parts))
+
+
+def _expand_parent_and_children(
+    seed_ids: set[int],
+    items_by_id: dict[int, dict[str, Any]],
+    children_by_parent: dict[int, list[int]],
+) -> set[int]:
+    expanded = set(seed_ids)
+    for iid in list(seed_ids):
+        item = items_by_id.get(iid)
+        if item is not None:
+            parent_raw = item.get("parent_id") if "parent_id" in item else item.get("parent_item_id")
+            parent_id = _coerce_int(parent_raw)
+            if parent_id is not None and parent_id > 0 and parent_id in items_by_id:
+                expanded.add(parent_id)
+        for child_id in children_by_parent.get(iid, ()):
+            if child_id in items_by_id:
+                expanded.add(child_id)
+    return expanded
+
+
+def _select_relevant_projects(
+    question: str,
+    projects: list[HarvestedProject],
+    gateway: ElnGateway,
+) -> list[HarvestedProject]:
+    is_broad = bool(_BROAD_INTENT_RE.search(question))
+    wants_series = bool(_SERIES_INTENT_RE.search(question))
+    wants_hypotheses = bool(_HYPOTHESIS_INTENT_RE.search(question))
+    q_tokens = _tokenize_lexical(question)
+
+    selected_projects: list[HarvestedProject] = []
+    for proj in projects:
+        if len(proj.items) <= 1:
+            selected_projects.append(proj)
+            continue
+
+        items_by_id: dict[int, dict[str, Any]] = {}
+        children_by_parent: dict[int, list[int]] = {}
+        for item in proj.items:
+            iid = _item_id_of(item)
+            if iid is None:
+                continue
+            items_by_id[iid] = item
+            parent_raw = item.get("parent_id") if "parent_id" in item else item.get("parent_item_id")
+            parent_id = _coerce_int(parent_raw)
+            if parent_id is not None and parent_id > 0:
+                children_by_parent.setdefault(parent_id, []).append(iid)
+
+        explicit_ids = _extract_explicit_item_ids(question, items_by_id)
+
+        if explicit_ids and not is_broad and len(explicit_ids) <= 4:
+            selected_ids = _expand_parent_and_children(explicit_ids, items_by_id, children_by_parent)
+            kept_series: list[dict[str, Any]] = []
+            kept_hyps = [
+                h for h in proj.hypotheses if _extract_hypothesis_item_ids(h) & selected_ids
+            ]
+        else:
+            candidate_ids: set[int] = set(explicit_ids)
+
+            search_fn = getattr(gateway, "search_semantic", None)
+            if callable(search_fn):
+                try:
+                    hits = search_fn(question, project_id=proj.project_id, limit=12)
+                except (MCPError, OSError, RuntimeError):
+                    hits = []
+                for hit in hits:
+                    if not isinstance(hit, Mapping):
+                        continue
+                    hit_type = str(hit.get("type") or hit.get("kind") or "").strip().lower()
+                    if hit_type in {"folder", "hypothesis"}:
+                        continue
+                    hiid = _coerce_int(hit.get("item_id") if "item_id" in hit else hit.get("id"))
+                    if hiid is not None and hiid in items_by_id:
+                        candidate_ids.add(hiid)
+
+            if q_tokens:
+                scored: list[tuple[int, int]] = []
+                for iid, item in items_by_id.items():
+                    head_toks, body_toks = _item_lexical_tokens(item)
+                    score = 2 * len(q_tokens & head_toks) + len(q_tokens & body_toks)
+                    if score > 0:
+                        scored.append((score, iid))
+                scored.sort(key=lambda pair: (-pair[0], pair[1]))
+                for _, iid in scored[:12]:
+                    candidate_ids.add(iid)
+
+            if wants_series:
+                for s in proj.series:
+                    candidate_ids.update(_extract_series_item_ids(s) & set(items_by_id))
+
+            if candidate_ids:
+                selected_ids = _expand_parent_and_children(candidate_ids, items_by_id, children_by_parent)
+            else:
+                selected_ids = set(items_by_id)
+
+            kept_series = (
+                list(proj.series)
+                if wants_series
+                else [s for s in proj.series if _extract_series_item_ids(s) & selected_ids]
+            )
+            kept_hyps = (
+                list(proj.hypotheses)
+                if wants_hypotheses
+                else [h for h in proj.hypotheses if _extract_hypothesis_item_ids(h) & selected_ids]
+            )
+
+        kept_items = [it for it in proj.items if _item_id_of(it) in selected_ids]
+        kept_values = {iid: vals for iid, vals in proj.values_by_item.items() if iid in selected_ids}
+        kept_file_kv = {iid: rows for iid, rows in proj.file_kv.items() if iid in selected_ids}
+        selected_projects.append(
+            replace(
+                proj,
+                items=kept_items,
+                values_by_item=kept_values,
+                series=kept_series,
+                hypotheses=kept_hyps,
+                file_kv=kept_file_kv,
+            )
+        )
+
+    return selected_projects
+
+
+def _cap_pairs_for_prompt(
+    pairs: list[PairVerdict],
+    evidence: list[EvidenceRecord],
+    *,
+    max_priority: int = 80,
+    max_consistent: int = 40,
+) -> list[PairVerdict]:
+    ref_to_item = {rec.ref: rec.item_id for rec in evidence}
+
+    def _distinct_first(group: list[PairVerdict]) -> list[PairVerdict]:
+        distinct: list[PairVerdict] = []
+        same_item: list[PairVerdict] = []
+        for p in group:
+            ia = ref_to_item.get(p.a_ref)
+            ib = ref_to_item.get(p.b_ref)
+            if ia is not None and ib is not None and ia != ib:
+                distinct.append(p)
+            else:
+                same_item.append(p)
+        return distinct + same_item
+
+    conflicts = [p for p in pairs if p.status == "comparable_conflict"]
+    not_comparable = [p for p in pairs if p.status == "not_comparable"]
+    consistent = [p for p in pairs if p.status == "comparable_consistent"]
+    other = [
+        p
+        for p in pairs
+        if p.status not in {"comparable_conflict", "not_comparable", "comparable_consistent"}
+    ]
+
+    priority = (_distinct_first(conflicts) + _distinct_first(not_comparable) + _distinct_first(other))[:max_priority]
+    capped_consistent = _distinct_first(consistent)[:max_consistent]
+    return priority + capped_consistent
+
+
+def _series_column_labels(series_entry: Mapping[str, Any]) -> list[str]:
+    table = series_entry.get("table") if isinstance(series_entry.get("table"), Mapping) else {}
+    raw_cols = table.get("columns") if isinstance(table.get("columns"), list) else series_entry.get("columns")
+    if not isinstance(raw_cols, list):
+        return []
+    labels: list[str] = []
+    for idx, col in enumerate(raw_cols, start=1):
+        if isinstance(col, Mapping):
+            base = str(
+                col.get("caption")
+                or col.get("label")
+                or col.get("entry_label")
+                or col.get("title")
+                or f"col_{idx}"
+            ).strip()
+            units = str(col.get("units") or "").strip()
+            labels.append(f"{base} [{units}]" if units else base)
+        else:
+            labels.append(str(col))
+    return labels
+
+
+def _summarize_series_for_payload(
+    projects: list[HarvestedProject],
+    selected_item_ids: set[int],
+) -> list[dict[str, Any]]:
+    summaries: list[dict[str, Any]] = []
+    for proj in projects:
+        for idx, entry in enumerate(proj.series, start=1):
+            sid = _coerce_int(entry.get("id") if "id" in entry else entry.get("series_id"))
+            ref = f"[eln:series/{sid}]" if sid is not None else f"series_{idx}"
+            table = entry.get("table") if isinstance(entry.get("table"), Mapping) else {}
+            col_labels = _series_column_labels(entry)
+            plan = table.get("plan") if isinstance(table.get("plan"), Mapping) else {}
+            raw_factors = plan.get("factors") or entry.get("factors") or []
+            factor_labels: dict[int, str] = {}
+            if isinstance(raw_factors, list):
+                for f in raw_factors:
+                    if isinstance(f, Mapping):
+                        fid = _coerce_int(f.get("id") if "id" in f else f.get("value_type_id"))
+                        flabel = str(f.get("label") or f.get("entry_label") or f.get("title") or "").strip()
+                        if fid is not None and flabel:
+                            factor_labels[fid] = flabel
+
+            planned_rows: list[dict[str, Any]] = []
+            measured_rows: list[dict[str, Any]] = []
+            completed_count = 0
+            planned_count = 0
+
+            for row in _extract_series_rows(entry):
+                iid = _coerce_int(row.get("item_id"))
+                state = str(row.get("state") or row.get("status") or "").strip()
+                state_low = state.lower()
+                is_planned = state_low in _PLANNED_ROW_STATES or (
+                    (iid is None or iid <= 0) and state_low not in _COMPLETED_ROW_STATES
+                )
+                if is_planned:
+                    planned_count += 1
+                else:
+                    completed_count += 1
+                    if iid is not None and iid > 0 and iid not in selected_item_ids:
+                        continue
+
+                row_vals: dict[str, Any] = {}
+                cells = row.get("cells")
+                cell_marks = row.get("cell_marks")
+                if isinstance(cells, list):
+                    for cidx, cell_bucket in enumerate(cells):
+                        label = col_labels[cidx] if cidx < len(col_labels) else f"col_{cidx + 1}"
+                        extracted_val: Any = None
+                        if isinstance(cell_bucket, list) and cell_bucket:
+                            vals = [
+                                c.get("value")
+                                for c in cell_bucket
+                                if isinstance(c, Mapping) and c.get("value") is not None
+                            ]
+                            if len(vals) == 1:
+                                extracted_val = vals[0]
+                            elif vals:
+                                extracted_val = vals
+                        elif isinstance(cell_bucket, Mapping) and cell_bucket.get("value") is not None:
+                            extracted_val = cell_bucket.get("value")
+                        if extracted_val is None and isinstance(cell_marks, list) and cidx < len(cell_marks):
+                            mark = cell_marks[cidx]
+                            if isinstance(mark, Mapping):
+                                if mark.get("planned_value") is not None:
+                                    extracted_val = mark["planned_value"]
+                                elif mark.get("value") is not None:
+                                    extracted_val = mark["value"]
+                        if extracted_val is not None:
+                            row_vals[label] = extracted_val
+                elif isinstance(row.get("levels"), Mapping):
+                    for fk, fv in row["levels"].items():
+                        fk_int = _coerce_int(fk)
+                        lbl = factor_labels.get(fk_int, str(fk)) if fk_int is not None else str(fk)
+                        row_vals[lbl] = fv
+                else:
+                    skip_keys = {"id", "slot_id", "item_id", "state", "status", "title", "origin", "cells", "cell_marks"}
+                    for k, v in row.items():
+                        if k not in skip_keys and v not in (None, "", [], {}):
+                            row_vals[k] = v
+
+                compact_row: dict[str, Any] = {
+                    "state": state or ("Planned" if is_planned else "Measured"),
+                }
+                slot_id = _coerce_int(row.get("slot_id") if "slot_id" in row else row.get("id"))
+                if slot_id is not None:
+                    compact_row["slot_id"] = slot_id
+                if iid is not None and iid > 0:
+                    compact_row["item_ref"] = f"[eln:item/{iid}]"
+                title = str(row.get("title") or "").strip()
+                if title:
+                    compact_row["title"] = title
+                reason = str(row.get("reason") or "").strip()
+                if reason:
+                    compact_row["reason"] = reason
+                if row_vals:
+                    compact_row["values"] = row_vals
+
+                if is_planned:
+                    planned_rows.append(compact_row)
+                else:
+                    measured_rows.append(compact_row)
+
+            remaining_slots = max(0, 40 - len(planned_rows))
+            compact_rows = planned_rows[:40] + measured_rows[:remaining_slots]
+
+            summary: dict[str, Any] = {
+                "ref": ref,
+                "title": str(entry.get("title") or entry.get("name") or table.get("title") or "").strip(),
+                "completed_count": completed_count,
+                "planned_count": planned_count,
+                "rows": compact_rows,
+            }
+            purpose = str(entry.get("purpose") or entry.get("description") or "").strip()
+            if purpose:
+                summary["purpose"] = purpose
+            status = str(entry.get("status") or table.get("status") or "").strip()
+            if status:
+                summary["status"] = status
+            summaries.append(summary)
+    return summaries
 
 
 def _coerce_float(val: Any) -> float | None:
@@ -540,6 +1125,7 @@ def _build_synthesis_payload(
     known_refs: set[str],
     student_blind: bool,
     ontology: Ontology,
+    series: list[dict[str, Any]] | None = None,
 ) -> str:
     ev_rows: list[dict[str, Any]] = []
     for rec in evidence:
@@ -568,6 +1154,8 @@ def _build_synthesis_payload(
                 pass
         ev_rows.append(row)
 
+    capped_pairs = _cap_pairs_for_prompt(pairs, evidence)
+
     payload = {
         "question": question,
         "student_blind": student_blind,
@@ -582,7 +1170,7 @@ def _build_synthesis_payload(
                 "numeric_gap": p.numeric_gap,
                 "notes": list(p.notes),
             }
-            for p in pairs
+            for p in capped_pairs
         ],
         "derived": [
             {
@@ -596,6 +1184,7 @@ def _build_synthesis_payload(
             }
             for m in derived
         ],
+        "series": series or [],
         "literature": zotero_anchors,
     }
     return json.dumps(payload, ensure_ascii=False)
@@ -648,6 +1237,7 @@ def run_interactive_v2(
     enable_stage2_parser: bool = False,
 ) -> InteractiveV2Result:
     projects = gateway.harvest_projects(project_id=project_id)
+    projects = _select_relevant_projects(question, projects, gateway)
     evidence, known_refs, _, stage2_usage = _harvest_evidence_and_context(
         projects,
         gateway,
@@ -658,6 +1248,14 @@ def run_interactive_v2(
     zotero_anchors = _fetch_zotero_anchors(question, zotero, known_refs)
     pairs = _compute_pairs(evidence, ontology)
     derived = _compute_derived(evidence, ontology)
+    selected_item_ids = {
+        iid
+        for proj in projects
+        for item in proj.items
+        for iid in (_item_id_of(item),)
+        if iid is not None
+    }
+    series_summary = _summarize_series_for_payload(projects, selected_item_ids)
 
     system_prompt = _load_prompt_template()
     base_prompt = _build_synthesis_payload(
@@ -669,6 +1267,7 @@ def run_interactive_v2(
         known_refs=known_refs,
         student_blind=student_blind,
         ontology=ontology,
+        series=series_summary,
     )
 
     usage: list[UsageRow] = list(stage2_usage)

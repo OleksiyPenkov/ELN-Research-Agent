@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import math
 import re
 from collections.abc import Mapping
@@ -7,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from eln_agent_v2.llm import LLMProtocol, UsageRow
-from eln_agent_v2.ontology.loader import Ontology
+from eln_agent_v2.ontology.loader import Ontology, load_ontology
 
 STAGE2_REQUIRED_FIELDS: frozenset[str] = frozenset({"substrate", "indentation_load", "anneal_temperature"})
 
@@ -464,6 +465,25 @@ def _validate_stage2_entry(
     )
 
 
+_HARD_COATING_CUE_RE = re.compile(
+    r"(?<![A-Za-z])(?:hardness|microhardness|modulus|indent[a-z]*|wear|cof|loads?|tinizr|tizrni|dlc|bn)(?![A-Za-z])|\.mit\b",
+    re.IGNORECASE,
+)
+_HARD_COATING_ANNEAL_CUE_RE = re.compile(
+    r"(?<![A-Za-z])(?:anneal[a-z]*|heat[\s_-]*treat[a-z]*|t_?anneal|anneal_?temp|temperature)(?![A-Za-z])",
+    re.IGNORECASE,
+)
+_MIRROR_ANNEAL_CUE_RE = re.compile(
+    r"(?<![A-Za-z])(?:anneal[a-z]*|heat[\s_-]*treat[a-z]*|t_?anneal|anneal_?temp)(?![A-Za-z])",
+    re.IGNORECASE,
+)
+
+
+@functools.lru_cache(maxsize=1)
+def _default_ontology() -> Ontology:
+    return load_ontology()
+
+
 def _has_unknown_source_value(values: Any) -> bool:
     if not isinstance(values, (list, tuple)):
         return False
@@ -479,18 +499,57 @@ def _has_unknown_source_value(values: Any) -> bool:
     return False
 
 
+def _extract_typed_value_fields(values: Any, ontology: Ontology) -> tuple[set[str], list[str]]:
+    fields: set[str] = set()
+    labels: list[str] = []
+    if not isinstance(values, (list, tuple)):
+        return fields, labels
+    for entry in values:
+        if not isinstance(entry, Mapping):
+            continue
+        raw_key = str(
+            entry.get("value_type")
+            or entry.get("type_title")
+            or entry.get("type_name")
+            or entry.get("key")
+            or entry.get("name")
+            or ""
+        ).strip()
+        if not raw_key:
+            continue
+        labels.append(raw_key)
+        val = entry.get("value")
+        if val is None or (isinstance(val, str) and not val.strip()):
+            continue
+        resolved = ontology.resolve_quantity(raw_key)
+        if resolved is not None:
+            fields.add(resolved)
+    return fields, labels
+
+
 def needs_stage2_extraction(
     raw_item: dict[str, Any],
     stage1_attrs: list[ExtractedAttribute],
     item_values: list[dict[str, Any]] | None = None,
 ) -> bool:
-    if not _build_item_text(raw_item).strip():
+    item_text = _build_item_text(raw_item)
+    if not item_text.strip():
         return False
     values = item_values if item_values is not None else raw_item.get("values")
     if _has_unknown_source_value(values):
         return True
-    found_fields = {attr.field for attr in stage1_attrs}
-    return not STAGE2_REQUIRED_FIELDS.issubset(found_fields)
+    typed_fields, value_labels = _extract_typed_value_fields(values, _default_ontology())
+    found_fields = {attr.field for attr in stage1_attrs} | typed_fields
+    combined = f"{item_text}\n" + "\n".join(value_labels) if value_labels else item_text
+    if _HARD_COATING_CUE_RE.search(combined):
+        required = {"substrate", "indentation_load"}
+        if _HARD_COATING_ANNEAL_CUE_RE.search(combined):
+            required.add("anneal_temperature")
+    else:
+        required = {"substrate", "sputter_mode"}
+        if _MIRROR_ANNEAL_CUE_RE.search(combined):
+            required.add("anneal_temperature")
+    return not required.issubset(found_fields)
 
 
 def parse_item_context_with_usage(

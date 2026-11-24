@@ -1101,5 +1101,244 @@ def test_stage1_wins_on_ties_and_discovery_arms_forward_stage2(monkeypatch: pyte
             assert disc_forwarded[-1] == (expected_guarded, flag)
 
 
+def test_interactive_v2_single_item_lookup_scopes_to_target_and_children():
+    import json
+
+    ontology = load_ontology()
+    items = []
+    values_by_item = {}
+    for idx in range(1, 11):
+        iid = 1000 + idx
+        code = f"M-{100 + idx}"
+        items.append(
+            {
+                "id": iid,
+                "project_id": 1,
+                "parent_id": 1001 if idx == 10 else 0,
+                "title": f"{code} Mo/Si DC_B specimen {idx}",
+                "description": f"Mo/Si 50-bilayer mirror {code} deposited in DC_B mode on glass substrate.",
+                "material": "Mo/Si",
+                "tags": ["material:Mo/Si", "DC_B", "glass"],
+            }
+        )
+        values_by_item[iid] = [
+            {
+                "id": 10000 + idx,
+                "item_id": iid,
+                "value_type": "Period",
+                "rec_type": "TEST_RESULT",
+                "value": 68.0 + idx * 0.4,
+                "units": "Å",
+            }
+        ]
+
+    proj = HarvestedProject(
+        project_id=1,
+        project_title="Mo/Si Project",
+        items=items,
+        values_by_item=values_by_item,
+        series=[],
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="scope10",
+    )
+    gateway = _FakeElnGateway([proj])
+    llm = ScriptedLLM(
+        [
+            {
+                "direct_answer": "M-101 period is 68.4 Å [eln:value/10001] [eln:item/1001].",
+                "evidence_table_md": "",
+                "scope_limitations_md": "- Scoped to item 1001 and its child.",
+            }
+        ]
+    )
+
+    res = run_interactive_v2(
+        question="What is the period of M-101 (item 1001)?",
+        project_id=1,
+        llm=llm,
+        gateway=gateway,
+        zotero=None,
+        ontology=ontology,
+        guarded=True,
+        student_blind=False,
+    )
+    retrieved_items = {rec.item_id for rec in res.evidence}
+    assert 1001 in retrieved_items
+    assert retrieved_items <= {1001, 1010}
+    assert 1002 not in retrieved_items
+    assert 1009 not in retrieved_items
+    prompt_payload = json.loads(llm.calls[0]["prompt"])
+    assert {row["item_ref"] for row in prompt_payload["evidence"]} <= {"[eln:item/1001]", "[eln:item/1010]"}
+
+    standalone_items = [dict(it, parent_id=0) for it in items]
+    standalone_proj = HarvestedProject(
+        project_id=1,
+        project_title="Mo/Si Project",
+        items=standalone_items,
+        values_by_item=values_by_item,
+        series=[],
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="scope10_single",
+    )
+    llm_code = ScriptedLLM(
+        [
+            {
+                "direct_answer": "M-101 period is 68.4 Å [eln:value/10001] [eln:item/1001].",
+                "evidence_table_md": "",
+                "scope_limitations_md": "- Scoped to M-101.",
+            }
+        ]
+    )
+    res_code = run_interactive_v2(
+        question="What is the period of M-101?",
+        project_id=1,
+        llm=llm_code,
+        gateway=_FakeElnGateway([standalone_proj]),
+        zotero=None,
+        ontology=ontology,
+        guarded=True,
+        student_blind=False,
+    )
+    assert {rec.item_id for rec in res_code.evidence} == {1001}
+
+
+def test_interactive_v2_multi_item_comparison_caps_pairs_and_exposes_series():
+    import json
+
+    ontology = load_ontology()
+    items = []
+    values_by_item = {}
+    for idx in range(1, 16):
+        iid = 1000 + idx
+        sputter = "RF" if idx == 15 else "DC_B"
+        items.append(
+            {
+                "id": iid,
+                "project_id": 1,
+                "parent_id": 0,
+                "title": f"M-{100 + idx} Mo/Si {sputter}",
+                "description": f"Mo/Si mirror deposited in {sputter} mode on glass substrate.",
+                "material": "Mo/Si",
+                "tags": ["material:Mo/Si", sputter, "glass"],
+            }
+        )
+        values_by_item[iid] = [
+            {
+                "id": 10000 + idx,
+                "item_id": iid,
+                "value_type": "Period",
+                "rec_type": "TEST_RESULT",
+                "value": 68.4 if idx < 15 else 68.5,
+                "units": "Å",
+            },
+            {
+                "id": 11000 + idx,
+                "item_id": iid,
+                "value_type": "Power",
+                "rec_type": "EXP_CONDITION",
+                "value": 160.0 if idx % 2 == 0 else 120.0,
+                "units": "W",
+            },
+        ]
+
+    series = [
+        {
+            "id": 1,
+            "project_id": 1,
+            "title": "Mo/Si DC_B Power x Ar Pressure Calibration",
+            "purpose": "2-factor calibration across power and pressure.",
+            "status": "Active",
+            "table": {
+                "series_id": 1,
+                "columns": [
+                    {"caption": "Power (DC_B Power)", "units": "W", "role": "Varied"},
+                    {"caption": "Pressure (Ar Pressure)", "units": "Pa", "role": "Varied"},
+                    {"caption": "Period", "units": "Å", "role": "Response"},
+                ],
+                "rows": [
+                    {
+                        "item_id": 1001,
+                        "slot_id": 1,
+                        "title": "M-101 Mo/Si DC_B",
+                        "state": "Measured",
+                        "cells": [[{"value": 120}], [{"value": 0.2}], [{"value": 68.4}]],
+                    },
+                    {
+                        "item_id": 1002,
+                        "slot_id": 2,
+                        "title": "M-102 Mo/Si DC_B",
+                        "state": "Measured",
+                        "cells": [[{"value": 160}], [{"value": 0.35}], [{"value": 68.4}]],
+                    },
+                    {
+                        "item_id": 0,
+                        "slot_id": 6,
+                        "title": "",
+                        "state": "Planned",
+                        "cells": [[], [], []],
+                        "cell_marks": [{"planned_value": 160}, {"planned_value": 0.5}, {}],
+                    },
+                ],
+            },
+        }
+    ]
+    proj = HarvestedProject(
+        project_id=1,
+        project_title="Mo/Si Calibration",
+        items=items,
+        values_by_item=values_by_item,
+        series=series,
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="series_cap",
+    )
+
+    class _SemanticGateway(_FakeElnGateway):
+        def search_semantic(self, query: str, project_id: int | None = None, limit: int = 20) -> list[dict[str, Any]]:
+            return [{"item_id": 1000 + i} for i in range(1, min(limit, 15) + 1)]
+
+    llm = ScriptedLLM(
+        [
+            {
+                "direct_answer": "[eln:series/1] planned cell is 160 W [eln:item/1002]; [eln:item/1015] uses RF mode.",
+                "evidence_table_md": "",
+                "scope_limitations_md": "- DC_B and RF items are not comparable due to sputter_mode.",
+            }
+        ]
+    )
+
+    res = run_interactive_v2(
+        question="Compare all Series 1 Mo/Si and RF items and identify which parameter cell remains planned and unmeasured.",
+        project_id=1,
+        llm=llm,
+        gateway=_SemanticGateway([proj]),
+        zotero=None,
+        ontology=ontology,
+        guarded=True,
+        student_blind=False,
+    )
+
+    assert len(res.pairs) > 100
+    prompt_payload = json.loads(llm.calls[0]["prompt"])
+    prompt_pairs = prompt_payload["pairs"]
+    consistent_in_prompt = [p for p in prompt_pairs if p["status"] == "comparable_consistent"]
+    non_consistent_in_prompt = [p for p in prompt_pairs if p["status"] != "comparable_consistent"]
+    assert len(consistent_in_prompt) <= 40
+    assert len(non_consistent_in_prompt) <= 80
+    assert any(p["status"] == "not_comparable" for p in non_consistent_in_prompt)
+
+    series_in_prompt = prompt_payload["series"]
+    assert len(series_in_prompt) == 1
+    assert series_in_prompt[0]["ref"] == "[eln:series/1]"
+    assert series_in_prompt[0]["planned_count"] == 1
+    planned_rows = [r for r in series_in_prompt[0]["rows"] if str(r.get("state", "")).lower() == "planned"]
+    assert len(planned_rows) == 1
+    assert 160 in planned_rows[0]["values"].values()
+    assert 0.5 in planned_rows[0]["values"].values()
+
+
+
 
 

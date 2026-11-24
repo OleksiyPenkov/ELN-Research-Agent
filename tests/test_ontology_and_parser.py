@@ -496,13 +496,29 @@ def test_selective_stage2_triggers_only_on_sparse_or_unknown_items():
     assert attrs_empty == []
     assert rej_empty == []
 
-    missing_one_raw = {
+    as_dep_unannealed_raw = {
         "id": 604,
-        "title": "Partial context",
+        "title": "As-deposited indentation run",
         "description": "TiNiZr on steel, load 50 mN, DC_B",
     }
-    missing_one_s1, _ = parse_item_context(missing_one_raw, llm=None, ontology=ont)
-    assert needs_stage2_extraction(missing_one_raw, missing_one_s1, item_values=test_values) is True
+    as_dep_s1, _ = parse_item_context(as_dep_unannealed_raw, llm=None, ontology=ont)
+    assert needs_stage2_extraction(as_dep_unannealed_raw, as_dep_s1, item_values=test_values) is False
+
+    anneal_missing_temp_raw = {
+        "id": 605,
+        "title": "Annealed indentation run missing temp",
+        "description": "TiNiZr on steel, load 50 mN, post-deposition annealed in vacuum",
+    }
+    amt_s1, _ = parse_item_context(anneal_missing_temp_raw, llm=None, ontology=ont)
+    assert needs_stage2_extraction(anneal_missing_temp_raw, amt_s1, item_values=test_values) is True
+
+    missing_load_raw = {
+        "id": 606,
+        "title": "Indentation run missing load",
+        "description": "TiNiZr on steel, annealed at 400 C, DC_B",
+    }
+    ml_s1, _ = parse_item_context(missing_load_raw, llm=None, ontology=ont)
+    assert needs_stage2_extraction(missing_load_raw, ml_s1, item_values=test_values) is True
 
     nested_unknown_raw = {**complete_raw, "values": [{"rec_type": "unknown", "value": 25.0}]}
     assert needs_stage2_extraction(nested_unknown_raw, complete_s1) is True
@@ -521,5 +537,78 @@ def test_selective_stage2_triggers_only_on_sparse_or_unknown_items():
     assert len(llm_nonselective.calls) == 1
     assert llm_nonselective.calls[0]["seed"] == 9
     assert usage_nonselective == u_nonselective
+
+
+def test_selective_stage2_domain_aware_xray_mirrors_and_typed_values():
+    ont = load_ontology()
+
+    mirror_item = {
+        "id": 1001,
+        "title": "M-101 Mo/Si DC_B 120W 0.20Pa",
+        "description": "Mo/Si 50-bilayer mirror deposited by DC_B magnetron sputtering on glass substrate at 120 W and 0.20 Pa Ar.",
+        "properties": "material: Mo/Si; substrate: glass; sputter_mode: DC_B; thickness_definition: bilayer period; bilayers: 50",
+    }
+    mirror_values = [
+        {"id": 10001, "rec_type": "EXP_CONDITION", "value_type": "Power", "value": 120.0, "units": "W"},
+        {"id": 10004, "rec_type": "TEST_RESULT", "value_type": "Period", "value": 68.4, "units": "Å"},
+        {"id": 10005, "rec_type": "TEST_RESULT", "value_type": "Roughness", "value": 3.1, "units": "Å"},
+    ]
+    m_s1, _ = parse_item_context(mirror_item, llm=None, ontology=ont)
+    assert needs_stage2_extraction(mirror_item, m_s1, item_values=mirror_values) is False
+
+    llm_never = ScriptedLLM([])
+    m_attrs, m_rej, m_usage = parse_item_context_with_usage(
+        mirror_item,
+        llm=llm_never,
+        ontology=ont,
+        selective=True,
+        item_values=mirror_values,
+        seed=1,
+    )
+    assert llm_never.calls == []
+    assert m_usage is None
+    assert m_rej == []
+    assert {a.field for a in m_attrs} >= {"substrate", "sputter_mode"}
+
+    annealed_mirror = {
+        "id": 1013,
+        "title": "M-113 Mo/Si + 15A B4C Barrier 250C",
+        "description": "Mo/Si 50-bilayer mirror with 15 Å B4C interlayer on glass substrate (DC_B), vacuum annealed at 250 C.",
+    }
+    am_s1, _ = parse_item_context(annealed_mirror, llm=None, ontology=ont)
+    assert needs_stage2_extraction(annealed_mirror, am_s1, item_values=mirror_values) is False
+
+    annealed_mirror_no_temp = {
+        "id": 1020,
+        "title": "M-120 Mo/Si Annealed",
+        "description": "Mo/Si mirror on glass substrate (DC_B), vacuum annealed.",
+    }
+    amnt_s1, _ = parse_item_context(annealed_mirror_no_temp, llm=None, ontology=ont)
+    assert needs_stage2_extraction(annealed_mirror_no_temp, amnt_s1, item_values=mirror_values) is True
+
+    m110_missing_substrate = {
+        "id": 1010,
+        "title": "M-110 W/B4C DC_B Design-Header Witness",
+        "description": "W/B4C 60-bilayer XRR optical witness deposited in DC_B mode.",
+        "properties": "material: W/B4C; sputter_mode: DC_B",
+    }
+    m110_s1, _ = parse_item_context(m110_missing_substrate, llm=None, ontology=ont)
+    assert needs_stage2_extraction(m110_missing_substrate, m110_s1, item_values=mirror_values) is True
+
+    mirror_unknown = [{"id": 10004, "rec_type": "Unknown", "value_type": "Period", "value": 68.4, "units": "Å"}]
+    assert needs_stage2_extraction(mirror_item, m_s1, item_values=mirror_unknown) is True
+
+    indent_typed_load_item = {
+        "id": 2009,
+        "title": "TZ-AsDep TiZrNi 25C Steel",
+        "description": "As-deposited amorphous TiZrNi 2.5 um coating on steel substrate (no underlayer), 50 mN nanoindentation plateau.",
+    }
+    indent_typed_values = [
+        {"id": 20073, "rec_type": "EXP_CONDITION", "value_type": "Anneal temperature", "value": 25.0, "units": "C"},
+        {"id": 20075, "rec_type": "EXP_CONDITION", "value_type": "Indentation load", "value": 0.05, "units": "N"},
+        {"id": 20076, "rec_type": "TEST_RESULT", "value_type": "Hardness", "value": 11.8, "units": "GPa"},
+    ]
+    it_s1, _ = parse_item_context(indent_typed_load_item, llm=None, ontology=ont)
+    assert needs_stage2_extraction(indent_typed_load_item, it_s1, item_values=indent_typed_values) is False
 
 

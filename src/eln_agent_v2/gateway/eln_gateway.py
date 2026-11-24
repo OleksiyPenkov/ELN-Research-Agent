@@ -301,26 +301,37 @@ class ElnGateway:
         items: list[dict[str, Any]] = []
         items_by_id: dict[int, dict[str, Any]] = {}
         values_by_item: dict[int, list[dict[str, Any]]] = {}
-        seen_value_keys: dict[int, set[tuple[Any, ...]]] = {}
+        seen_values: dict[int, dict[tuple[Any, ...], dict[str, Any]]] = {}
 
         def _add_value(iid: int, row: Mapping[str, Any]) -> None:
             val_id = row.get("id") if "id" in row else row.get("value_id")
+            if isinstance(val_id, str) and val_id.strip().lstrip("-").isdigit():
+                val_id = int(val_id.strip())
             dedup_key = (
-                ("id", val_id)
-                if val_id is not None
+                ("id", int(val_id))
+                if isinstance(val_id, int) and not isinstance(val_id, bool)
                 else (
-                    "sig",
-                    row.get("value_type") or row.get("type_name") or row.get("key"),
-                    row.get("rec_type"),
-                    str(row.get("value")),
-                    row.get("units") or row.get("unit"),
+                    ("id", val_id)
+                    if val_id is not None and not isinstance(val_id, bool)
+                    else (
+                        "sig",
+                        row.get("value_type") or row.get("type_name") or row.get("type_title") or row.get("key"),
+                        row.get("rec_type"),
+                        str(row.get("value")),
+                        row.get("units") or row.get("unit"),
+                    )
                 )
             )
-            bucket = seen_value_keys.setdefault(iid, set())
-            if dedup_key in bucket:
+            bucket = seen_values.setdefault(iid, {})
+            existing = bucket.get(dedup_key)
+            if existing is not None:
+                for k, v in row.items():
+                    if v is not None and (k not in existing or existing[k] is None or existing[k] == ""):
+                        existing[k] = v
                 return
-            bucket.add(dedup_key)
-            values_by_item.setdefault(iid, []).append(dict(row))
+            entry = dict(row)
+            bucket[dedup_key] = entry
+            values_by_item.setdefault(iid, []).append(entry)
 
         for summary in summary_items:
             iid_raw = summary.get("id") if "id" in summary else summary.get("item_id")
@@ -360,8 +371,17 @@ class ElnGateway:
             for iid in items_by_id:
                 try:
                     raw_gv = self.mcp.call("get_values", item_id=iid)
-                    for row in _unwrap_list(raw_gv, ("values", "results", "items")):
-                        _add_value(iid, row)
+                    if isinstance(raw_gv, Mapping):
+                        for list_key in ("values", "conditions", "results", "items"):
+                            rows = raw_gv.get(list_key)
+                            if isinstance(rows, list):
+                                for row in rows:
+                                    if isinstance(row, Mapping):
+                                        _add_value(iid, row)
+                    elif isinstance(raw_gv, list):
+                        for row in raw_gv:
+                            if isinstance(row, Mapping):
+                                _add_value(iid, row)
                 except MCPError:
                     continue
 

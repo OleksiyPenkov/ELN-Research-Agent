@@ -1826,3 +1826,44 @@ def test_proxy_hardens_project_stats_empty_allowed_projects_link_zero_and_tree_n
     assert unscoped_series_calls == []
 
 
+def test_eln_gateway_merges_rec_type_from_query_and_get_values(tmp_path: Path):
+    script = tmp_path / "merge_vals_mcp.py"
+    script.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "TOOLS = ['list_projects', 'list_items', 'get_item', 'query_values', 'get_values']",
+                "for raw in sys.stdin:",
+                "  line = raw.strip()",
+                "  if not line: continue",
+                "  msg = json.loads(line)",
+                "  m = msg.get('method')",
+                "  if m == 'notifications/initialized': continue",
+                "  rid = msg.get('id')",
+                "  if m == 'initialize': out = {'jsonrpc': '2.0', 'id': rid, 'result': {'protocolVersion': '2024-11-05', 'serverInfo': {'name': 'm', 'version': '1'}, 'capabilities': {'tools': {}}}}",
+                "  elif m == 'tools/list': out = {'jsonrpc': '2.0', 'id': rid, 'result': {'tools': [{'name': t, 'description': t, 'inputSchema': {'type': 'object'}} for t in TOOLS]}}",
+                "  elif m == 'tools/call':",
+                "    name = msg['params']['name']",
+                "    if name == 'list_projects': p = {'projects': [{'id': 1, 'title': 'Mirrors'}]}",
+                "    elif name == 'list_items': p = {'items': [{'id': 1001, 'project_id': 1, 'title': 'M-101'}]}",
+                "    elif name == 'get_item': p = {'id': 1001, 'project_id': 1, 'title': 'M-101', 'values': [{'id': 10001, 'value_type': 'Power', 'value': 120.0, 'units': 'W'}, {'id': 10004, 'value_type': 'Period', 'value': 68.4, 'units': 'Å'}]}",
+                "    elif name == 'query_values': p = {'values': [{'value_id': 10004, 'item_id': 1001, 'type_title': 'Period', 'rec_type': 'TEST_RESULT', 'value': 68.4, 'units': 'Å'}]}",
+                "    elif name == 'get_values': p = {'item_id': 1001, 'conditions': [{'id': 10001, 'type_title': 'Power', 'rec_type': 'EXP_CONDITION', 'value': 120.0, 'units': 'W'}], 'results': [{'id': 10004, 'type_title': 'Period', 'rec_type': 'TEST_RESULT', 'value': 68.4, 'units': 'Å'}]}",
+                "    else: p = {}",
+                "    out = {'jsonrpc': '2.0', 'id': rid, 'result': {'content': [{'type': 'text', 'text': json.dumps(p)}]}}",
+                "  else: out = {'jsonrpc': '2.0', 'id': rid, 'error': {'code': -32601, 'message': 'unknown'}}",
+                "  sys.stdout.write(json.dumps(out) + '\\n')",
+                "  sys.stdout.flush()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    with StdioMCP("merge-test", [sys.executable, "-u", str(script)], CallLog()) as mcp:
+        gw = ElnGateway(mcp)
+        proj = gw.harvest_project(1)
+        by_id = {v["id"]: v for v in proj.values_by_item[1001]}
+        assert by_id[10001]["rec_type"] == "EXP_CONDITION"
+        assert by_id[10004]["rec_type"] == "TEST_RESULT"
+
+
+
