@@ -745,4 +745,39 @@ def test_bare_path_and_uri_prefixes_are_detected_and_scrubbed():
     assert "eln://" not in scrubbed
 
 
+def test_prefixed_bracketed_citations_extract_full_ids_without_backtracking():
+    from eln_agent_v2.reasoning.guards import _extract_refs_from_text
+
+    refs_valid = _extract_refs_from_text("Hardness was 24.5 GPa [see eln:item/61] and [cf. zotero:OPENMIR1].")
+    assert [norm for _, norm in refs_valid] == ["eln:item/61", "zotero:OPENMIR1"]
+
+    refs_bad = _extract_refs_from_text("Hardness was 24.5 GPa [see eln:item/99999].")
+    assert [norm for _, norm in refs_bad] == ["eln:item/99999"]
+
+    evidence = [
+        EvidenceRecord(
+            ref="[eln:value/1]",
+            item_id=61,
+            quantity_key="hardness",
+            value=24.5,
+            unit="GPa",
+            tolerance=None,
+            material="TiAlN",
+            substrate="sapphire",
+            underlayer=None,
+            sputter_mode=None,
+            thickness_definition=None,
+            conditions={},
+            source_kind="TEST_RESULT",
+        )
+    ]
+    rep_ok = verify_synthesis("Hardness was 24.5 GPa [see eln:item/61].", evidence, [], [], {"[eln:item/61]"})
+    assert rep_ok.ok, f"Expected prefixed valid bracketed ref to pass, got: {rep_ok}"
+
+    rep_bad = verify_synthesis("Hardness was 24.5 GPa [see eln:item/99999].", evidence, [], [], {"[eln:item/61]"})
+    assert not rep_bad.ok
+    assert rep_bad.hallucinated_citations == ["eln:item/99999"]
+
+
+
 

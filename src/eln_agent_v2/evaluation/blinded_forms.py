@@ -27,7 +27,7 @@ _ALL_ARM_NAMES: tuple[str, ...] = (
 )
 
 _RAW_ARM_RE = re.compile(
-    r"\b(?:" + "|".join(re.escape(name) for name in _ALL_ARM_NAMES) + r")\b",
+    r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(name) for name in _ALL_ARM_NAMES) + r")(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 
@@ -117,7 +117,8 @@ def build_blinded_packets(
             raise KeyError(f"Missing runs for arm {arm_name!r} in runs_by_arm")
 
     root = Path(out_dir)
-    forms_dir = root / "forms"
+    safe_reviewer = re.sub(r"[^A-Za-z0-9_.-]+", "_", reviewer_id.strip() or "reviewer")
+    forms_dir = root / "forms" / safe_reviewer
     manifests_dir = root / "manifests"
     forms_dir.mkdir(parents=True, exist_ok=True)
     manifests_dir.mkdir(parents=True, exist_ok=True)
@@ -159,7 +160,6 @@ def build_blinded_packets(
                 }
             )
 
-    safe_reviewer = re.sub(r"[^A-Za-z0-9_.-]+", "_", reviewer_id.strip() or "reviewer")
     manifest_path = manifests_dir / f"{safe_reviewer}_manifest.json"
     manifest_payload = {
         "reviewer_id": reviewer_id,

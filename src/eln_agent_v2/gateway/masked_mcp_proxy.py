@@ -381,7 +381,7 @@ class MaskedMcpProxy:
                         self._projects[pid] = dict(p)
 
         target_pids = self._target_project_ids()
-        if target_pids:
+        if self.holdout.allowed_projects is not None or target_pids:
             for pid in target_pids:
                 f_payload = self._safe_upstream_payload("list_folders", {"project_id": pid})
                 f_rows, _ = _extract_list_envelope(f_payload, ("folders", "items", "results"))
@@ -466,7 +466,10 @@ class MaskedMcpProxy:
             return
         self._series_meta_complete = True
         pids = self._target_project_ids()
-        targets: list[int | None] = list(pids) if pids else [None]
+        if self.holdout.allowed_projects is not None:
+            targets: list[int | None] = list(pids)
+        else:
+            targets = list(pids) if pids else [None]
         for pid in targets:
             args = {"project_id": pid} if pid is not None else {}
             payload = self._safe_upstream_payload("list_series", args)
@@ -558,13 +561,13 @@ class MaskedMcpProxy:
         has_explicit_endpoint = False
         for key in _LINK_ITEM_KEYS:
             val = _as_int(rec.get(key))
-            if val is not None:
+            if val is not None and val > 0:
                 has_explicit_endpoint = True
                 if self._is_item_hidden(val):
                     return False
         if not has_explicit_endpoint:
             generic = _as_int(rec.get("id"))
-            if generic is not None and self._is_item_hidden(generic):
+            if generic is not None and generic > 0 and self._is_item_hidden(generic):
                 return False
         return self._is_record_visible(rec, allow_generic_id=False)
 
@@ -1078,6 +1081,9 @@ class MaskedMcpProxy:
                 verified_file_owner = self._file_to_item.get(file_id)
 
         if name == "get_project_stats":
+            if req_pid is None and self.holdout.is_active():
+                self._record_audit(name, "masked", args)
+                return _error_result("get_project_stats requires project_id under active holdout")
             if req_pid is not None and not self.holdout.is_project_allowed(req_pid):
                 self._record_audit(name, "masked", args)
                 return _error_result(f"Project {req_pid} not found")
@@ -1116,7 +1122,7 @@ class MaskedMcpProxy:
                     "search_semantic": "groups",
                     "list_series": "series",
                     "list_hypotheses": "hypotheses",
-                    "get_hypothesis_tree": "hypotheses",
+                    "get_hypothesis_tree": "nodes",
                 }
                 return _encode_tool_result({key_map[name]: [], "total": 0}, had_structured=False, is_json=True)
             if req_fid is not None and req_fid in self._hidden_folder_ids:
@@ -1491,8 +1497,13 @@ class MaskedMcpProxy:
             pid = _as_int(args.get("project_id"))
             if pid is None and isinstance(payload, Mapping):
                 pid = _as_int(payload.get("project_id"))
-            if pid is not None:
-                return self._recompute_project_stats(pid, payload), None
+            if pid is None:
+                if self.holdout.is_active():
+                    return None, "get_project_stats requires project_id under active holdout"
+                return payload, None
+            if not self.holdout.is_project_allowed(pid):
+                return None, f"Project {pid} not found"
+            return self._recompute_project_stats(pid, payload), None
 
         rows, key = _extract_list_envelope(payload)
         if rows is not None:

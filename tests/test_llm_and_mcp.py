@@ -378,3 +378,85 @@ def test_config_loads_from_env():
 
     parsed_cmd = _parse_command('"Program Files\\ELN\\mcp.exe" --stdio --dir tools\\db', posix=False)
     assert parsed_cmd == ("Program Files\\ELN\\mcp.exe", "--stdio", "--dir", "tools\\db")
+
+
+def test_anthropic_coalesces_same_role_messages_and_omits_empty_tools(httpx_mock_transport):
+    captured_ant: list[dict] = []
+
+    def ant_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_ant.append(body)
+        return httpx.Response(
+            200,
+            json={
+                "content": [{"type": "text", "text": "Budget synthesis done."}],
+                "usage": {"input_tokens": 50, "output_tokens": 10},
+            },
+        )
+
+    ant = AnthropicMessagesLLM(
+        model_id="claude-sonnet-5-5",
+        api_key="ant-key",
+        transport=httpx_mock_transport(ant_handler),
+    )
+    budget_messages = [
+        {"role": "user", "content": "Inspect item 1."},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "toolu_1", "name": "get_item", "arguments": {"item_id": 1}}],
+        },
+        {"role": "tool", "tool_call_id": "toolu_1", "content": '{"id": 1}'},
+        {"role": "user", "content": "Tool budget reached. Provide your final answer now."},
+    ]
+    resp = ant.complete_tools(budget_messages, tools=[])
+    assert resp.text == "Budget synthesis done."
+    assert "tools" not in captured_ant[0]
+    sent_msgs = captured_ant[0]["messages"]
+    assert [m["role"] for m in sent_msgs] == ["user", "assistant", "user"]
+    assert sent_msgs[2]["content"] == [
+        {"type": "tool_result", "tool_use_id": "toolu_1", "content": '{"id": 1}'},
+        {"type": "text", "text": "Tool budget reached. Provide your final answer now."},
+    ]
+
+    _, merged_users = ant._convert_messages(
+        [
+            {"role": "user", "content": "First part."},
+            {"role": "user", "content": "Second part."},
+        ],
+        system=None,
+    )
+    assert merged_users == [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "First part."},
+                {"type": "text", "text": "Second part."},
+            ],
+        }
+    ]
+
+    captured_oai: list[dict] = []
+
+    def oai_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_oai.append(body)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"role": "assistant", "content": "No tools reply."}}],
+                "usage": {"prompt_tokens": 20, "completion_tokens": 5},
+            },
+        )
+
+    oai = OpenAICompatibleLLM(
+        base_url="http://127.0.0.1:8081/v1",
+        model_id="local-qwen",
+        enable_native_tools=True,
+        transport=httpx_mock_transport(oai_handler),
+    )
+    oai_resp = oai.complete_tools([{"role": "user", "content": "hello"}], tools=[])
+    assert oai_resp.text == "No tools reply."
+    assert "tools" not in captured_oai[0]
+    assert "tool_choice" not in captured_oai[0]
+

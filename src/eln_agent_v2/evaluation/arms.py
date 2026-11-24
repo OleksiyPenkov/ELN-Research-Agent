@@ -689,11 +689,30 @@ def run_qa_arm(
                 )
                 direct_answer = str(payload.get("direct_answer") or payload.get("answer") or "").strip()
                 c_items, c_vals, c_zot = extract_cited_ids(direct_answer)
+                raw_citations = payload.get("citations")
+                missing_canonical: list[str] = []
+                if isinstance(raw_citations, list):
+                    cit_text = " ".join(str(c) for c in raw_citations if isinstance(c, str) and c.strip())
+                    cit_items, cit_vals, cit_zot = extract_cited_ids(cit_text)
+                    for iid in sorted(cit_items - c_items):
+                        missing_canonical.append(f"[eln:item/{iid}]")
+                    for vid in sorted(cit_vals - c_vals):
+                        missing_canonical.append(f"[eln:value/{vid}]")
+                    for zk in sorted(cit_zot - c_zot):
+                        missing_canonical.append(f"[zotero:{zk}]")
+                    c_items |= cit_items
+                    c_vals |= cit_vals
+                    c_zot |= cit_zot
+
+                answer_md = direct_answer
+                if missing_canonical:
+                    cit_line = "Citations: " + ", ".join(missing_canonical)
+                    answer_md = f"{direct_answer}\n\n{cit_line}" if direct_answer else cit_line
                 return {
                     "arm": arm,
                     "question_id": q_id,
                     "question": q_text,
-                    "answer_md": direct_answer,
+                    "answer_md": answer_md,
                     "direct_answer": direct_answer,
                     "retrieved_item_ids": sorted(retrieved_ids),
                     "retrieved_zotero_keys": sorted(retrieved_zotero),

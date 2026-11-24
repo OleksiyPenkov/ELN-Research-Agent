@@ -261,8 +261,8 @@ def test_zotero_fixture_mcp_serves_public_catalog():
 
 
 @pytest.mark.skipif(
-    not os.environ.get("ELN_COMMUNITY_MCP_EXE"),
-    reason="ELNCommunityMCP.exe not configured",
+    not (os.environ.get("ELN_COMMUNITY_MCP_EXE") and os.environ.get("ELN_COMMUNITY_PLUGINS")),
+    reason="ELN_COMMUNITY_MCP_EXE and ELN_COMMUNITY_PLUGINS must both be configured",
 )
 def test_open_benchmark_builds_from_empty_format6_and_passes_mcp_smoke(tmp_path: Path):
     bootstrap = _load_bootstrap()

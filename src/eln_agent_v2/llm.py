@@ -288,9 +288,10 @@ class OpenAICompatibleLLM:
             payload: dict[str, Any] = {
                 "model": self.model_id,
                 "messages": req_messages,
-                "tools": [_to_openai_tool(t) for t in tools],
-                "tool_choice": "auto",
             }
+            if tools:
+                payload["tools"] = [_to_openai_tool(t) for t in tools]
+                payload["tool_choice"] = "auto"
             if seed is not None:
                 payload["seed"] = seed
             data, elapsed = self._post(payload)
@@ -392,6 +393,24 @@ class AnthropicMessagesLLM:
     def _convert_messages(self, messages: list[dict], system: str | None) -> tuple[str | None, list[dict]]:
         sys_parts: list[str] = [system] if system else []
         out: list[dict] = []
+
+        def _as_blocks(val: Any) -> list[dict]:
+            if isinstance(val, list):
+                return list(val)
+            if isinstance(val, str):
+                return [{"type": "text", "text": val}] if val else []
+            if val is None:
+                return []
+            return [{"type": "text", "text": json.dumps(val)}]
+
+        def _append_role(role: str, content: Any) -> None:
+            if out and out[-1]["role"] == role:
+                merged = _as_blocks(out[-1]["content"])
+                merged.extend(_as_blocks(content))
+                out[-1]["content"] = merged
+            else:
+                out.append({"role": role, "content": content})
+
         for msg in messages:
             role = msg.get("role", "user")
             content = msg.get("content", "")
@@ -421,7 +440,7 @@ class AnthropicMessagesLLM:
                             "input": args,
                         }
                     )
-                out.append({"role": "assistant", "content": blocks})
+                _append_role("assistant", blocks)
                 continue
             if role == "tool":
                 block: dict[str, Any] = {
@@ -431,12 +450,9 @@ class AnthropicMessagesLLM:
                 }
                 if msg.get("is_error"):
                     block["is_error"] = True
-                if out and out[-1]["role"] == "user" and isinstance(out[-1]["content"], list):
-                    out[-1]["content"].append(block)
-                else:
-                    out.append({"role": "user", "content": [block]})
+                _append_role("user", [block])
                 continue
-            out.append({"role": role, "content": content})
+            _append_role(role, content)
         return ("\n\n".join(sys_parts) if sys_parts else None), out
 
     def complete_json(
@@ -481,8 +497,9 @@ class AnthropicMessagesLLM:
             "model": self.model_id,
             "max_tokens": self.max_tokens,
             "messages": converted,
-            "tools": [_to_anthropic_tool(t) for t in tools],
         }
+        if tools:
+            payload["tools"] = [_to_anthropic_tool(t) for t in tools]
         if sys_text:
             payload["system"] = sys_text
         data, elapsed = self._post(payload)

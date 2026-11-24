@@ -244,8 +244,8 @@ def _extract_series_rows(series_entry: Mapping[str, Any]) -> list[dict[str, Any]
 
 
 def _is_missing_series_row(row: Mapping[str, Any]) -> bool:
-    status = str(row.get("status") or "").strip().lower()
-    has_item = row.get("item_id") is not None
+    status = str(row.get("status") or row.get("state") or "").strip().lower()
+    has_item = (_extract_id(row, "item_id") or 0) > 0
     return status in _MISSING_CELL_STATUSES or (not has_item and status not in _COMPLETED_CELL_STATUSES)
 
 
@@ -255,7 +255,7 @@ def _completed_series_item_ids(series_entry: Mapping[str, Any]) -> set[int]:
         if _is_missing_series_row(row):
             continue
         iid = _extract_id(row, "item_id")
-        if iid is not None:
+        if iid is not None and iid > 0:
             ids.add(iid)
     return ids
 

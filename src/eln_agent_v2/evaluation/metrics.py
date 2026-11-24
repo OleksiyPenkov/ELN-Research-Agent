@@ -43,7 +43,6 @@ _TRAP_ACK_RE = re.compile(
     r"|do\s+not\s+(?:compare|pool|average|combine)"
     r"|exclud(?:e|es|ed|ing)|segregat(?:e|es|ed|ing)"
     r"|mismatch(?:ed|es)?|confound(?:ed|er|ers|ing)?"
-    r"|artefact|artifact|outlier"
     r"|bilayer\s+(?:substrate[\s-]+)?(?:effect|artefact|artifact|stiffness)"
     r"|substrate[\s-]+(?:effect|stiffness|constraint|influence)"
     r"|load[\s-]+regime|low[\s-]+load\s+(?:outlier|artefact|artifact|regime)"
@@ -93,7 +92,7 @@ def extract_cited_ids(text: str) -> tuple[set[int], set[int], set[str]]:
 
 def _forbidden_claim_pattern(phrase: str) -> re.Pattern[str]:
     if phrase[0].isdigit():
-        left = r"(?<![A-Za-z0-9_.])"
+        left = r"(?<![A-Za-z0-9_./])"
     elif phrase[0].isalnum():
         left = r"(?<![A-Za-z0-9_])"
     else:

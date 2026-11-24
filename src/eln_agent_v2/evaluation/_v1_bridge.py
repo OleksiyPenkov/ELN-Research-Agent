@@ -1,11 +1,58 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 from datetime import date
 from pathlib import Path
 from typing import Any
+
+_EXAMINED_ZOTERO_LINE_RE = re.compile(r"Zotero items examined:\s*(.+)", re.IGNORECASE)
+_ZOTERO_TOKEN_RE = re.compile(r"\[zotero:([A-Za-z0-9_-]+)\]", re.IGNORECASE)
+
+
+def _collect_v1_qa_refs(res: Any) -> tuple[list[int], list[int], list[int], list[str], list[str]]:
+    retrieved_items = sorted({int(i) for i in (res.retrieved.get("items") or []) if int(i) > 0})
+    evidence_items = sorted({int(e.item_id) for e in res.evidence if e.item_id is not None and int(e.item_id) > 0})
+    value_ids = sorted({int(e.value_id) for e in res.evidence if e.value_id is not None and int(e.value_id) > 0})
+    zotero_keys = sorted({str(e.zotero_key) for e in res.literature if e.zotero_key})
+
+    known: set[str] = {f"[eln:item/{iid}]" for iid in (set(retrieved_items) | set(evidence_items))}
+    all_ev = (
+        list(getattr(res, "evidence", ()) or ())
+        + list(getattr(res, "literature", ()) or ())
+        + list(getattr(res, "not_assessed", ()) or ())
+        + list(getattr(res, "other_material", ()) or ())
+    )
+    for ev in all_ev:
+        iid = getattr(ev, "item_id", None)
+        if iid is not None and int(iid) > 0:
+            known.add(f"[eln:item/{int(iid)}]")
+        vid = getattr(ev, "value_id", None)
+        if vid is not None and int(vid) > 0:
+            known.add(f"[eln:value/{int(vid)}]")
+        fid = getattr(ev, "file_id", None)
+        if fid is not None and int(fid) > 0:
+            known.add(f"[eln:file/{int(fid)}]")
+        zk = getattr(ev, "zotero_key", None)
+        if isinstance(zk, str) and zk.strip():
+            known.add(f"[zotero:{zk.strip()}]")
+        sid = getattr(ev, "source_id", None)
+        if isinstance(sid, str) and sid.strip():
+            cleaned = sid.strip()
+            known.add(cleaned if (cleaned.startswith("[") and cleaned.endswith("]")) else f"[{cleaned}]")
+            if cleaned.lower().startswith("zotero:") and "#" in cleaned:
+                base_zk = cleaned.split(":", 1)[1].split("#", 1)[0].strip()
+                if base_zk:
+                    known.add(f"[zotero:{base_zk}]")
+
+    report_md = str(getattr(res, "report_md", "") or "")
+    for m in _EXAMINED_ZOTERO_LINE_RE.finditer(report_md):
+        for zm in _ZOTERO_TOKEN_RE.finditer(m.group(1)):
+            known.add(f"[zotero:{zm.group(1)}]")
+
+    return retrieved_items, evidence_items, value_ids, zotero_keys, sorted(known)
 
 
 def main() -> int:
@@ -151,15 +198,7 @@ def main() -> int:
                 save=False,
                 runtime=rt,
             )
-            retrieved_items = sorted({int(i) for i in (res.retrieved.get("items") or [])})
-            evidence_items = sorted({int(e.item_id) for e in res.evidence if e.item_id is not None})
-            value_ids = sorted({int(e.value_id) for e in res.evidence if e.value_id is not None})
-            zotero_keys = sorted({str(e.zotero_key) for e in res.literature if e.zotero_key})
-            known_refs = sorted(
-                {f"[eln:item/{iid}]" for iid in (set(retrieved_items) | set(evidence_items))}
-                | {f"[eln:value/{vid}]" for vid in value_ids}
-                | {f"[zotero:{zk}]" for zk in zotero_keys}
-            )
+            retrieved_items, evidence_items, value_ids, zotero_keys, known_refs = _collect_v1_qa_refs(res)
             _send(
                 {
                     "type": "done",
@@ -191,6 +230,12 @@ def main() -> int:
                     for evs in res.evidence.values()
                     for e in evs
                     if e.value_id is not None
+                }
+                | {
+                    f"[eln:file/{int(e.file_id)}]"
+                    for evs in res.evidence.values()
+                    for e in evs
+                    if getattr(e, "file_id", None) is not None and int(e.file_id) > 0
                 }
                 | {f"[eln:hypothesis/{int(hid)}]" for hid in res.hypotheses}
             )

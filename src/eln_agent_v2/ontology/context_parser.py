@@ -220,7 +220,7 @@ def _collect_text_fragments(value: Any, out: list[str]) -> None:
 
 def _build_item_text(raw_item: dict[str, Any]) -> str:
     fragments: list[str] = []
-    for key in ("title", "description", "notes", "entries", "tags"):
+    for key in ("title", "name", "description", "properties", "notes", "comments", "entries", "tags"):
         if key in raw_item:
             _collect_text_fragments(raw_item[key], fragments)
     return "\n".join(fragments)

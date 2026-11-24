@@ -46,9 +46,16 @@ def _parse_cmd(raw: str | None) -> list[str]:
     return list(_parse_command(raw))
 
 
+def _parse_arms(raw: str | None, default: tuple[str, ...]) -> tuple[str, ...]:
+    if not raw or not raw.strip():
+        return default
+    parsed = tuple(a.strip() for a in raw.split(",") if a.strip())
+    return parsed if parsed else default
+
+
 def _cmd_run_qa(args: argparse.Namespace) -> int:
     suite = json.loads(Path(args.suite).read_text(encoding="utf-8"))
-    selected_arms = tuple(args.arms.split(",")) if args.arms else ARMS
+    selected_arms = _parse_arms(args.arms, ARMS)
     upstream_cmd = _parse_cmd(args.upstream_cmd)
     zotero_cmd = _parse_cmd(args.zotero_cmd)
     llm = _build_llm_from_config()
@@ -78,7 +85,7 @@ def _cmd_run_qa(args: argparse.Namespace) -> int:
 
 def _cmd_run_discovery(args: argparse.Namespace) -> int:
     targets = json.loads(Path(args.targets).read_text(encoding="utf-8"))
-    selected_arms = tuple(args.arms.split(",")) if args.arms else DISCOVERY_ARMS
+    selected_arms = _parse_arms(args.arms, DISCOVERY_ARMS)
     upstream_cmd = _parse_cmd(args.upstream_cmd)
     zotero_cmd = _parse_cmd(args.zotero_cmd)
     llm = _build_llm_from_config()
@@ -116,17 +123,30 @@ def _cmd_score(args: argparse.Namespace) -> int:
         qid = str(run["question_id"])
         if qid not in key_by_id:
             continue
-        metrics = score_qa_run(run, key_by_id[qid])
-        scored_rows.append({"arm": run.get("arm"), "question_id": qid, **metrics})
+        key_entry = key_by_id[qid]
+        metrics = score_qa_run(run, key_entry)
+        scored_rows.append(
+            {
+                "arm": run.get("arm"),
+                "question_id": qid,
+                "is_trap": bool(key_entry.get("is_trap", False)),
+                **metrics,
+            }
+        )
 
     n = len(scored_rows)
+    trap_rows = [r for r in scored_rows if r["is_trap"]]
+    trap_count = len(trap_rows)
     summary = {
         "count": n,
+        "trap_count": trap_count,
         "mean_recall": sum(r["recall"] for r in scored_rows) / n if n else 0.0,
         "mean_precision": sum(r["precision"] for r in scored_rows) / n if n else 0.0,
         "mean_f1": sum(r["f1"] for r in scored_rows) / n if n else 0.0,
         "mean_numeric_fidelity": sum(r["numeric_fidelity"] for r in scored_rows) / n if n else 0.0,
-        "trap_pass_rate": sum(1 for r in scored_rows if r["trap_passed"]) / n if n else 0.0,
+        "trap_pass_rate": (
+            sum(1 for r in trap_rows if r["trap_passed"]) / trap_count if trap_count else None
+        ),
         "total_false_contradictions": sum(1 for r in scored_rows if r["false_contradiction"]),
         "total_hallucinated_citations": sum(r["hallucinated_citations"] for r in scored_rows),
         "total_leakage_violations": sum(r["leakage_violations"] for r in scored_rows),
@@ -143,7 +163,7 @@ def _cmd_score(args: argparse.Namespace) -> int:
 def _cmd_build_packets(args: argparse.Namespace) -> int:
     runs_by_arm = json.loads(Path(args.runs_by_arm).read_text(encoding="utf-8"))
     questions = json.loads(Path(args.questions).read_text(encoding="utf-8"))
-    arms = tuple(args.arms.split(",")) if args.arms else DEFAULT_BLINDED_ARMS
+    arms = _parse_arms(args.arms, DEFAULT_BLINDED_ARMS)
 
     manifest = build_blinded_packets(
         runs_by_arm=runs_by_arm,

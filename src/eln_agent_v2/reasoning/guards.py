@@ -48,7 +48,7 @@ _INNER_REF_RE = re.compile(
 )
 _ALL_CITATION_TOKEN_RE = re.compile(
     r"\[((?:eln:(?!//)[^\]\s,]+|zotero:[^\]\s,]+))\]"
-    r"|(?<![A-Za-z0-9_\[])((?:eln:(?!//)[A-Za-z0-9_/-]+|zotero:[A-Za-z0-9_-]+))(?![A-Za-z0-9_\]])",
+    r"|(?<![A-Za-z0-9_])(?:(eln:(?!//)[A-Za-z0-9_/-]+)(?![A-Za-z0-9_/-])|(zotero:[A-Za-z0-9_-]+)(?![A-Za-z0-9_-]))",
     re.IGNORECASE,
 )
 
@@ -208,7 +208,7 @@ def _extract_refs_from_text(text: str) -> list[tuple[str, str]]:
             found.append((raw, _normalize_ref(im.group(1))))
     masked = _BRACKETED_CITATION_RE.sub(lambda m: " " * len(m.group(0)), text)
     for m in _ALL_CITATION_TOKEN_RE.finditer(masked):
-        tok = m.group(1) or m.group(2)
+        tok = m.group(1) or m.group(2) or m.group(3)
         if tok:
             raw = f"[{tok}]" if m.group(1) else tok
             found.append((raw, _normalize_ref(tok)))

@@ -146,22 +146,25 @@ def parse_record_date(record: Mapping[str, Any]) -> date | None:
     return None
 
 
+def _accept_celsius_value(val: float) -> float | None:
+    if -273.15 <= val <= 4000.0:
+        return val
+    if val < -273.15 and abs(val) <= 4000.0:
+        return abs(val)
+    return None
+
+
 def extract_temperatures_c_from_text(text: str) -> list[float]:
     temps: list[float] = []
-    for m in _EXPLICIT_TEMP_C_RE.finditer(text):
-        try:
-            val = float(m.group(1))
-        except ValueError:
-            continue
-        if -273.15 <= val <= 4000.0:
-            temps.append(val)
-    for m in _BARE_TEMP_C_RE.finditer(text):
-        try:
-            val = float(m.group(1))
-        except ValueError:
-            continue
-        if -273.15 <= val <= 4000.0:
-            temps.append(val)
+    for pattern in (_EXPLICIT_TEMP_C_RE, _BARE_TEMP_C_RE):
+        for m in pattern.finditer(text):
+            try:
+                val = float(m.group(1))
+            except ValueError:
+                continue
+            accepted = _accept_celsius_value(val)
+            if accepted is not None:
+                temps.append(accepted)
     return temps
 
 
@@ -215,18 +218,21 @@ def _extract_temps_from_mapping(mapping: Mapping[str, Any], out: list[float]) ->
             _extract_temps_from_mapping(v, out)
 
 
+_VALUE_ROW_KEY_FIELDS = ("value_type", "type_name", "key", "key_name", "name", "label")
+
+
 def _extract_temps_from_value_row(row: Mapping[str, Any], out: list[float]) -> None:
-    label = " ".join(
-        str(row.get(k) or "")
-        for k in ("value_type", "type_name", "key", "key_name", "name", "label", "description")
-    )
+    key_strings = [str(row.get(k) or "") for k in _VALUE_ROW_KEY_FIELDS if row.get(k)]
     units = str(row.get("units") or row.get("unit") or "").strip().lower()
     for text_field in ("value", "label", "description"):
         tv = row.get(text_field)
         if isinstance(tv, str):
             out.extend(extract_temperatures_c_from_text(tv))
-    if _is_temp_key(label) or units in _CELSIUS_UNITS:
-        is_kelvin = units in _KELVIN_UNITS or (not units and _is_kelvin_key(label))
+    if units and units not in (_CELSIUS_UNITS | _KELVIN_UNITS):
+        return
+    is_temp_label = any(_is_temp_key(ks) for ks in key_strings)
+    if is_temp_label or units in _CELSIUS_UNITS:
+        is_kelvin = units in _KELVIN_UNITS or (not units and any(_is_kelvin_key(ks) for ks in key_strings))
         for num_field in ("value", "range_min", "range_max"):
             raw_val = row.get(num_field)
             num: float | None = None

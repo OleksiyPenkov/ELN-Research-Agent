@@ -341,3 +341,39 @@ def test_unit_validation_spaced_temp_units_and_std_dev_normalize_contract():
     assert all(r["reason"] == "incompatible_unit" for r in rejected)
     assert {r["field"] for r in rejected} == {"hardness", "multilayer_period", "substrate"}
 
+
+def test_build_item_text_parses_properties_name_comments_without_m110_false_substrate():
+    ont = load_ontology()
+
+    m110_raw = {
+        "id": 1010,
+        "title": "M-110 W/B4C DC_B Design-Header Witness",
+        "description": (
+            "W/B4C 60-bilayer XRR/XRF optical witness deposited in DC_B mode. "
+            "Simulation design header lists Si(100) placeholder; deposition log omits explicit substrate field."
+        ),
+        "properties": "material: W/B4C; sputter_mode: DC_B; thickness_definition: bilayer period; bilayers: 60; design_file_header: Si(100)",
+    }
+    m110_attrs, m110_rej = parse_item_context(m110_raw, llm=None, ontology=ont)
+    m110_fields = {a.field: a.value for a in m110_attrs}
+    assert "substrate" not in m110_fields
+    assert m110_fields["sputter_mode"] == "DC_B"
+    assert m110_fields["thickness_definition"] == "bilayer"
+    assert m110_rej == []
+
+    props_only_raw = {
+        "id": 444,
+        "name": "TiZrNi #27 sapphire run",
+        "properties": "material: TiZrNi; substrate: sapphire; underlayer: 100 Å W; sputter_mode: DC_B",
+        "comments": [{"text": "Post-annealed at 600 C; measured at load 50 mN."}],
+    }
+    p_attrs, p_rej = parse_item_context(props_only_raw, llm=None, ontology=ont)
+    p_fields = {a.field: (a.value, a.unit) for a in p_attrs}
+    assert p_fields["substrate"][0] == "sapphire"
+    assert p_fields["underlayer"][0] == "100 Å W"
+    assert p_fields["sputter_mode"][0] == "DC_B"
+    assert p_fields["anneal_temperature"] == (600.0, "C")
+    assert p_fields["indentation_load"] == (50.0, "mN")
+    assert p_rej == []
+
+

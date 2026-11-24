@@ -834,3 +834,20 @@ def test_review_regressions_x_unit_isolation_condition_fallback_label_and_nonfin
     assert "vacuum_flag" in v_bool_int.mismatch_factors
 
 
+def test_normalize_substrate_aliases_for_steel_al2o3_and_si():
+    from eln_agent_v2.reasoning.comparability import normalize_substrate
+
+    for steel_alias in ("SUS304", "SUS316L", "304SS", "316LSS", "SUS304 substrate", "304 substrate"):
+        assert normalize_substrate(steel_alias) == ("steel", False), f"Failed for {steel_alias!r}"
+    for sapphire_alias in ("Al2O3 substrate", "Al2O3 (0001) substrate", "al2o3"):
+        assert normalize_substrate(sapphire_alias) == ("sapphire", False), f"Failed for {sapphire_alias!r}"
+    for si_alias in ("Si substrate", "Si(100) substrate", "silicon substrate", "Si wafer"):
+        assert normalize_substrate(si_alias) == ("si", False), f"Failed for {si_alias!r}"
+
+    ont = load_ontology()
+    a = _make_hardness("eln:value/801", 801, 24.5, substrate="SUS304")
+    b = _make_hardness("eln:value/802", 802, 24.7, substrate="304SS")
+    assert assess_pair(a, b, ont).status == "comparable_consistent"
+
+
+

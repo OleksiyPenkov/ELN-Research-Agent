@@ -13,10 +13,10 @@ _SLASH_WS_RE = re.compile(r"\s*/\s*")
 _SEP_STRIP_RE = re.compile(r"[\s\-_]+")
 _ELEMENT_FORMULA_RE = re.compile(r"^(?:[A-Z][a-z]?){2,}$")
 _ELEMENT_TOKEN_RE = re.compile(r"[A-Z][a-z]?")
-_STEEL_CODE_RE = re.compile(r"^(?:\d{3}l?)$")
-_STEEL_ABBR_RE = re.compile(r"\b(?:sus|ss)\b")
-_AL2O3_RE = re.compile(r"^al2o3(?:\s*\([^)]*\))?$")
-_SI_SUBSTRATE_RE = re.compile(r"^(?:si(?:\s*\(\d{3}\))?|silicon)(?:\s+wafer)?$")
+_STEEL_CODE_RE = re.compile(r"^(?:\d{3}l?)(?:\s+substrate)?$")
+_STEEL_ABBR_RE = re.compile(r"\b(?:sus(?:\d{3}l?)?|(?:\d{3}l?)?ss)\b")
+_AL2O3_RE = re.compile(r"^al2o3(?:\s*\([^)]*\))?(?:\s+substrate)?$")
+_SI_SUBSTRATE_RE = re.compile(r"^(?:si(?:\s*\(\d{3}\))?|silicon)(?:\s+(?:wafer|substrate))?$")
 _UNDERLAYER_THICK_RE = re.compile(
     r"^([0-9]+(?:\.[0-9]+)?)\s*(Å|Å|A|angstroms?|nm|um|µm|μm)\s+(.+)$",
     re.IGNORECASE,

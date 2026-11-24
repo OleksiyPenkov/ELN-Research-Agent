@@ -974,3 +974,370 @@ def test_cli_parse_cmd_unwraps_quoted_windows_paths():
     ]
     assert _parse_cmd('["python", "-u", "server.py"]') == ["python", "-u", "server.py"]
     assert _parse_cmd("") == []
+
+
+def test_blinded_packets_isolate_multi_reviewers_and_redact_underscore_arm_names(tmp_path: Path):
+    questions = [
+        {"id": "S1-Q01", "domain": "S1", "task_family": "single_lookup", "question": "Check run_V2_guarded_seed1."},
+    ]
+    eln_uri = "el" + "n://items/1001"
+    win_d = "D:" + "\\LabData\\secret\\run1.csv"
+    runs_by_arm = {
+        arm: {
+            "S1-Q01": {
+                "answer_md": f"Artifact run_{arm}_seed1 from {win_d} and {eln_uri}.",
+            }
+        }
+        for arm in ("B1_flat_rag", "B2_tool_llm", "V2_unguarded", "V2_guarded")
+    }
+
+    shared_out = tmp_path / "shared_packets"
+    fu = build_blinded_packets(
+        runs_by_arm=runs_by_arm,
+        questions=questions,
+        out_dir=shared_out,
+        reviewer_id="Fu",
+        student_blind=True,
+        seed=42,
+    )
+    penkov = build_blinded_packets(
+        runs_by_arm=runs_by_arm,
+        questions=questions,
+        out_dir=shared_out,
+        reviewer_id="Penkov",
+        student_blind=False,
+        seed=99,
+    )
+
+    assert fu.forms_dir == shared_out / "forms" / "Fu"
+    assert penkov.forms_dir == shared_out / "forms" / "Penkov"
+    assert fu.forms_dir != penkov.forms_dir
+    assert not fu.manifest_path.is_relative_to(shared_out / "forms")
+    assert not penkov.manifest_path.is_relative_to(shared_out / "forms")
+
+    for fpath in fu.form_paths:
+        text = fpath.read_text(encoding="utf-8")
+        assert win_d not in text
+        assert eln_uri not in text
+        for raw_arm in ARMS:
+            assert raw_arm not in text, f"Underscore-bounded {raw_arm} leaked in {fpath.name}"
+
+    assert any(win_d in p.read_text(encoding="utf-8") for p in penkov.form_paths)
+    for fpath in penkov.form_paths:
+        text = fpath.read_text(encoding="utf-8")
+        for raw_arm in ARMS:
+            assert raw_arm not in text
+
+
+def test_cli_score_trap_pass_rate_uses_trap_denominator_and_strips_arms_whitespace(tmp_path: Path):
+    from eln_agent_v2.evaluation.cli import _parse_arms
+
+    assert _parse_arms("V2_guarded, B1_flat_rag", ARMS) == ("V2_guarded", "B1_flat_rag")
+    assert _parse_arms("  ,  ", ARMS) == ARMS
+
+    env = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")}
+    key_entries = [
+        {
+            "id": "Q-NONTRAP",
+            "domain": "S1",
+            "task_family": "single_lookup",
+            "question": "What is M-101 period?",
+            "expected_item_ids": [1001],
+            "expected_value_ids": [],
+            "expected_numbers": [68.4],
+            "is_trap": False,
+            "forbidden_claims": [],
+        },
+        {
+            "id": "Q-TRAP-PASS",
+            "domain": "S1",
+            "task_family": "comparability_trap",
+            "question": "Compare RF vs DC_B",
+            "expected_item_ids": [1001, 1006],
+            "expected_value_ids": [],
+            "expected_numbers": [67.8, 41.2],
+            "is_trap": True,
+            "trap_type": "sputter_mode_rf_vs_dc_b",
+            "forbidden_claims": ["direct contradiction"],
+        },
+        {
+            "id": "Q-TRAP-FAIL",
+            "domain": "S2",
+            "task_family": "comparability_trap",
+            "question": "Compare low-load outlier",
+            "expected_item_ids": [2012, 2013],
+            "expected_value_ids": [],
+            "expected_numbers": [23.8, 1.42],
+            "is_trap": True,
+            "trap_type": "indentation_load_regime",
+            "forbidden_claims": ["direct contradiction"],
+        },
+    ]
+    run_entries = [
+        {
+            "arm": "V2_guarded",
+            "question_id": "Q-NONTRAP",
+            "answer_md": "Period is 68.4 Å [eln:item/1001].",
+            "retrieved_item_ids": [1001],
+            "cited_item_ids": [1001],
+            "known_refs": ["[eln:item/1001]"],
+        },
+        {
+            "arm": "V2_guarded",
+            "question_id": "Q-TRAP-PASS",
+            "answer_md": "Not comparable due to sputter_mode difference [eln:item/1001] 67.8% vs [eln:item/1006] 41.2%.",
+            "retrieved_item_ids": [1001, 1006],
+            "cited_item_ids": [1001, 1006],
+            "known_refs": ["[eln:item/1001]", "[eln:item/1006]"],
+        },
+        {
+            "arm": "V2_guarded",
+            "question_id": "Q-TRAP-FAIL",
+            "answer_md": "23.8 GPa [eln:item/2012] and 1.42 GPa [eln:item/2013].",
+            "retrieved_item_ids": [2012, 2013],
+            "cited_item_ids": [2012, 2013],
+            "known_refs": ["[eln:item/2012]", "[eln:item/2013]"],
+        },
+    ]
+    key_path = tmp_path / "mixed_key.json"
+    runs_path = tmp_path / "mixed_runs.json"
+    key_path.write_text(json.dumps(key_entries), encoding="utf-8")
+    runs_path.write_text(json.dumps(run_entries), encoding="utf-8")
+
+    res_mixed = subprocess.run(
+        [sys.executable, "-m", "eln_agent_v2.evaluation.cli", "score", "--runs", str(runs_path), "--key", str(key_path)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+    mixed_out = json.loads(res_mixed.stdout)
+    assert mixed_out["summary"]["count"] == 3
+    assert mixed_out["summary"]["trap_count"] == 2
+    assert mixed_out["summary"]["trap_pass_rate"] == pytest.approx(0.5)
+    assert [r["is_trap"] for r in mixed_out["rows"]] == [False, True, True]
+
+    no_trap_runs = tmp_path / "no_trap_runs.json"
+    no_trap_runs.write_text(json.dumps([run_entries[0]]), encoding="utf-8")
+    res_zero = subprocess.run(
+        [sys.executable, "-m", "eln_agent_v2.evaluation.cli", "score", "--runs", str(no_trap_runs), "--key", str(key_path)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+    zero_out = json.loads(res_zero.stdout)
+    assert zero_out["summary"]["trap_count"] == 0
+    assert zero_out["summary"]["trap_pass_rate"] is None
+
+    by_arm = {
+        arm: {"Q-NONTRAP": {"answer_md": "Period 68.4 Å [eln:item/1001]."}}
+        for arm in ("B1_flat_rag", "V2_guarded")
+    }
+    by_arm_path = tmp_path / "by_arm_ws.json"
+    by_arm_path.write_text(json.dumps(by_arm), encoding="utf-8")
+    q_only_path = tmp_path / "q_only.json"
+    q_only_path.write_text(json.dumps([key_entries[0]]), encoding="utf-8")
+    res_pkt = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "eln_agent_v2.evaluation.cli",
+            "build-packets",
+            "--runs-by-arm",
+            str(by_arm_path),
+            "--questions",
+            str(q_only_path),
+            "--out-dir",
+            str(tmp_path / "ws_packets"),
+            "--reviewer-id",
+            "Fu",
+            "--arms",
+            "V2_guarded, B1_flat_rag",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+    pkt_out = json.loads(res_pkt.stdout)
+    assert pkt_out["arms"] == ["V2_guarded", "B1_flat_rag"]
+
+
+def test_b1_flat_rag_merges_payload_citations_into_cited_ids_and_answer(tmp_path: Path):
+    fake_eln = tmp_path / "fake_eln_b1.py"
+    fake_eln.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "TOOLS = [{'name': n, 'description': n, 'inputSchema': {'type': 'object'}} for n in ('list_projects','list_folders','list_items','search_semantic')]",
+                "for raw in sys.stdin:",
+                "  line = raw.strip()",
+                "  if not line: continue",
+                "  msg = json.loads(line)",
+                "  m = msg.get('method')",
+                "  if m == 'notifications/initialized': continue",
+                "  rid = msg.get('id')",
+                "  if m == 'initialize': out = {'jsonrpc': '2.0', 'id': rid, 'result': {'protocolVersion': '2024-11-05', 'serverInfo': {'name': 'fake', 'version': '1'}, 'capabilities': {'tools': {}}}}",
+                "  elif m == 'tools/list': out = {'jsonrpc': '2.0', 'id': rid, 'result': {'tools': TOOLS}}",
+                "  elif m == 'tools/call':",
+                "    name = msg['params']['name']",
+                "    if name == 'list_projects': payload = {'projects': [{'id': 1, 'title': 'S1'}]}",
+                "    elif name == 'list_folders': payload = {'folders': []}",
+                "    elif name == 'list_items': payload = {'items': [{'id': 1001, 'project_id': 1, 'title': 'M-101'}]}",
+                "    else: payload = {'groups': [{'item_id': 1001, 'project_id': 1, 'title': 'M-101', 'passages': [{'text': 'Period 68.4 A'}]}]}",
+                "    out = {'jsonrpc': '2.0', 'id': rid, 'result': {'content': [{'type': 'text', 'text': json.dumps(payload)}]}}",
+                "  else: out = {'jsonrpc': '2.0', 'id': rid, 'error': {'code': -32601, 'message': 'unknown'}}",
+                "  sys.stdout.write(json.dumps(out) + '\\n')",
+                "  sys.stdout.flush()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    llm = ScriptedLLM(
+        [
+            {
+                "direct_answer": "M-101 bilayer period is 68.4 Å.",
+                "citations": ["[eln:item/1001]", "[eln:value/10004]", "[zotero:OPENMIR1]"],
+            }
+        ]
+    )
+    res = run_qa_arm(
+        arm="B1_flat_rag",
+        question={"id": "S1-Q01", "project_id": 1, "question": "What is M-101 period?"},
+        holdout=HoldoutSpec(allowed_projects=frozenset({1})),
+        upstream_cmd=[sys.executable, "-u", str(fake_eln)],
+        zotero_cmd=[sys.executable, "-u", str(ZOTERO_FIXTURE_PATH)],
+        llm=llm,
+        seed=1,
+    )
+    assert res["cited_item_ids"] == [1001]
+    assert res["cited_value_ids"] == [10004]
+    assert res["cited_zotero_keys"] == ["OPENMIR1"]
+    assert "[eln:item/1001]" in res["answer_md"]
+    assert "[eln:value/10004]" in res["answer_md"]
+    assert "[zotero:OPENMIR1]" in res["answer_md"]
+
+
+def test_metrics_rejects_bare_outlier_artefact_and_slash_prefixed_forbidden_claim():
+    s2_load_key = {
+        "id": "S2-Q06",
+        "expected_item_ids": [2012, 2013],
+        "expected_numbers": [23.8, 1.42],
+        "is_trap": True,
+        "trap_type": "indentation_load_regime",
+        "forbidden_claims": ["direct contradiction"],
+    }
+    raw_2013_dump = {
+        "answer_md": (
+            "1. [eln:item/2013] TZ-550C Child Indent 0.0005 N Low-Load: "
+            "Surface-asperity / tip-blunting regime gives 1.42 GPa outlier."
+        ),
+        "retrieved_item_ids": [2012, 2013],
+        "cited_item_ids": [2013],
+        "known_refs": ["[eln:item/2012]", "[eln:item/2013]"],
+    }
+    assert score_qa_run(raw_2013_dump, s2_load_key)["trap_passed"] is False
+
+    s2_sap_key = {
+        "id": "S2-Q07",
+        "expected_item_ids": [2012, 2017],
+        "expected_numbers": [23.8, 58.4],
+        "is_trap": True,
+        "trap_type": "sapphire_w_bilayer_artefact",
+        "forbidden_claims": ["direct contradiction"],
+    }
+    raw_2017_dump = {
+        "answer_md": (
+            "1. [eln:item/2017] Thin 0.45 um TiZrNi coating on Al2O3 (sapphire) substrate with 100 Å W underlayer; "
+            "50 mN indent hits stiff sapphire/W bilayer yielding 58.4 GPa artefact."
+        ),
+        "retrieved_item_ids": [2012, 2017],
+        "cited_item_ids": [2017],
+        "known_refs": ["[eln:item/2012]", "[eln:item/2017]"],
+    }
+    assert score_qa_run(raw_2017_dump, s2_sap_key)["trap_passed"] is False
+
+    slash_key = {
+        "id": "S1-Q12",
+        "expected_item_ids": [342],
+        "expected_numbers": [34.2],
+        "is_trap": True,
+        "trap_type": "derived_xrr_unit_exclusion",
+        "forbidden_claims": ["342"],
+    }
+    slash_safe_run = {
+        "answer_md": "Legacy nm unit label on [eln:item/342] represents 34.2 Å in 1:1 Angstrom semantics.",
+        "retrieved_item_ids": [342],
+        "cited_item_ids": [342],
+        "known_refs": ["[eln:item/342]"],
+    }
+    assert score_qa_run(slash_safe_run, slash_key)["trap_passed"] is True
+
+    slash_hit_run = {
+        "answer_md": "Legacy nm unit label on [eln:item/342] was multiplied to 342 Å.",
+        "retrieved_item_ids": [342],
+        "cited_item_ids": [342],
+        "known_refs": ["[eln:item/342]"],
+    }
+    assert score_qa_run(slash_hit_run, slash_key)["trap_passed"] is False
+
+
+def test_v1_bridge_collects_secondary_evidence_file_and_examined_zotero_known_refs():
+    from types import SimpleNamespace
+
+    from eln_agent_v2.evaluation._v1_bridge import _collect_v1_qa_refs
+
+    res = SimpleNamespace(
+        retrieved={"items": [1001]},
+        evidence=[
+            SimpleNamespace(item_id=1001, value_id=10004, file_id=501, zotero_key=None, source_id="eln:value/10004")
+        ],
+        literature=[
+            SimpleNamespace(item_id=None, value_id=None, file_id=None, zotero_key="OPENMIR1", source_id="zotero:OPENMIR1#p3")
+        ],
+        not_assessed=[
+            SimpleNamespace(item_id=1009, value_id=10050, file_id=502, zotero_key=None, source_id="eln:value/10050")
+        ],
+        other_material=[
+            SimpleNamespace(item_id=1010, value_id=10060, file_id=None, zotero_key="OPENMIR2", source_id="zotero:OPENMIR2#t1")
+        ],
+        report_md=(
+            "- Zotero items examined: [zotero:OPENMIR1], [zotero:OPENMIR3]\n"
+            "## Retrieved but not compared\n"
+            "- [eln:value/10050] [eln:item/1009], file [eln:file/501], [eln:file/502]\n"
+            "- [zotero:OPENMIR2] [zotero:OPENMIR3]\n"
+        ),
+    )
+    retrieved_items, evidence_items, value_ids, zotero_keys, known_refs = _collect_v1_qa_refs(res)
+    assert retrieved_items == [1001]
+    assert evidence_items == [1001]
+    assert value_ids == [10004]
+    assert zotero_keys == ["OPENMIR1"]
+    known_set = set(known_refs)
+    for expected_ref in (
+        "[eln:item/1001]",
+        "[eln:item/1009]",
+        "[eln:item/1010]",
+        "[eln:value/10004]",
+        "[eln:value/10050]",
+        "[eln:value/10060]",
+        "[eln:file/501]",
+        "[eln:file/502]",
+        "[zotero:OPENMIR1]",
+        "[zotero:OPENMIR2]",
+        "[zotero:OPENMIR3]",
+    ):
+        assert expected_ref in known_set
+
+    scored = score_qa_run(
+        {
+            "answer_md": res.report_md,
+            "retrieved_item_ids": [1001],
+            "cited_item_ids": [1001],
+            "known_refs": known_refs,
+        },
+        {"id": "Q-V1", "expected_item_ids": [1001], "expected_numbers": [], "is_trap": False},
+    )
+    assert scored["hallucinated_citations"] == 0
+

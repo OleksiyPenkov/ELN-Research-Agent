@@ -24,16 +24,32 @@ _MATERIAL_VALUE_KEYS = frozenset(
 )
 _TAG_PREFIX_RE = re.compile(r"^(?:material|mat|coating|stack|composition)\s*[:=]\s*(.+)$", re.IGNORECASE)
 _TEXT_LABELED_MATERIAL_RE = re.compile(
-    r"\b(?:material|coating|composition|stack)\s*[:=]\s*([A-Za-z][A-Za-z0-9/.\-_+]{1,30})",
+    r"\b(?:coating_material|film_material|layer_material|material|coating|composition|stack)\s*[:=]\s*([A-Za-z][A-Za-z0-9/.\-_+]{1,30})",
     re.IGNORECASE,
 )
 _MULTILAYER_PAIR_RE = re.compile(
     r"(?<![A-Za-z0-9/])((?:[A-Z][a-z]?\d*(?:[A-Z][a-z]?\d*)*)/(?:[A-Z][a-z]?\d*(?:[A-Z][a-z]?\d*)*)(?:/(?:[A-Z][a-z]?\d*(?:[A-Z][a-z]?\d*)*))*)(?![A-Za-z0-9/])"
 )
 _NON_MATERIAL_PAIRS = frozenset({"N/A", "I/O", "AC/DC", "DC/RF", "RF/DC", "UV/Vis", "Vis/NIR"})
+_SUBSTRATE_PHRASE_RE = re.compile(
+    r"\b(?:on\s+(?:a\s+|an\s+|the\s+)?|substrate\s*[:=]?\s*)"
+    r"(?:sapphire(?:\s*\(\s*Al2O3\s*\))?|Al2O3(?:\s*\(\s*sapphire\s*\))?|fused\s+silica|borosilicate(?:\s+glass)?|"
+    r"float\s+glass|stainless\s+steel|(?:\d{3}L?\s+)?steel|SUS\s*\d{3}L?|\d{3}L?\s*SS|"
+    r"silicon(?:\s+wafer)?|Si(?:\(\d{3}\))?(?:\s+wafer)?|glass|quartz)(?:\s+substrate)?(?![A-Za-z0-9_])"
+    r"|\b(?:sapphire(?:\s*\(\s*Al2O3\s*\))?|Al2O3|fused\s+silica|borosilicate(?:\s+glass)?|"
+    r"float\s+glass|stainless\s+steel|(?:\d{3}L?\s+)?steel|SUS\s*\d{3}L?|\d{3}L?\s*SS|"
+    r"silicon(?:\s+wafer)?|Si(?:\(\d{3}\))?(?:\s+wafer)?|glass|quartz)\s+substrate\b",
+    re.IGNORECASE,
+)
+_COATING_COMPOUND_RE = re.compile(
+    r"\b("
+    r"TiNiZr|TiZrNi|SiO2|Al2O3|B4C|SiC|Si3N4|TiN|CrN|TiAlN|ZrO2|HfO2|TiO2|MoSi2|WC|BN|DLC|graphene"
+    r")\b",
+    re.IGNORECASE,
+)
 _COMPOUND_OR_NAME_RE = re.compile(
     r"\b("
-    r"SiO2|Al2O3|B4C|SiC|Si3N4|TiN|CrN|TiAlN|ZrO2|HfO2|TiO2|MoSi2|WC|BN|DLC|"
+    r"TiNiZr|TiZrNi|SiO2|Al2O3|B4C|SiC|Si3N4|TiN|CrN|TiAlN|ZrO2|HfO2|TiO2|MoSi2|WC|BN|DLC|"
     r"fused silica|borosilicate|stainless steel|silicon|tungsten|molybdenum|"
     r"chromium|titanium|aluminum|aluminium|copper|nickel|sapphire|quartz|graphene"
     r")\b",
@@ -41,7 +57,7 @@ _COMPOUND_OR_NAME_RE = re.compile(
 )
 _KNOWN_MATERIAL_TAG_RE = re.compile(
     r"^(?:(?:[A-Z][a-z]?\d*(?:[A-Z][a-z]?\d*)*)/(?:[A-Z][a-z]?\d*(?:[A-Z][a-z]?\d*)*)(?:/(?:[A-Z][a-z]?\d*(?:[A-Z][a-z]?\d*)*))*|"
-    r"SiO2|Al2O3|B4C|SiC|Si3N4|TiN|CrN|TiAlN|ZrO2|HfO2|TiO2|MoSi2|WC|BN|DLC)$"
+    r"TiNiZr|TiZrNi|SiO2|Al2O3|B4C|SiC|Si3N4|TiN|CrN|TiAlN|ZrO2|HfO2|TiO2|MoSi2|WC|BN|DLC)$"
 )
 
 
@@ -87,7 +103,11 @@ def _extract_material_from_text(text: str) -> str | None:
         cand = m.group(1)
         if cand not in _NON_MATERIAL_PAIRS:
             return cand
-    m = _COMPOUND_OR_NAME_RE.search(text)
+    without_substrate = _SUBSTRATE_PHRASE_RE.sub(" ", text)
+    m = _COATING_COMPOUND_RE.search(without_substrate)
+    if m:
+        return m.group(1)
+    m = _COMPOUND_OR_NAME_RE.search(without_substrate)
     if m:
         return m.group(1)
     return None
@@ -103,6 +123,12 @@ def _extract_material_from_item_self(item: Mapping[str, Any]) -> str | None:
         if isinstance(container, Mapping):
             for key in ("material", "coating_material", "film_material", "composition", "multilayer"):
                 cand = _clean_material_candidate(container.get(key))
+                if cand:
+                    return cand
+        elif isinstance(container, str) and container.strip():
+            m = _TEXT_LABELED_MATERIAL_RE.search(container)
+            if m:
+                cand = _clean_material_candidate(m.group(1).rstrip(".,;)"))
                 if cand:
                     return cand
 

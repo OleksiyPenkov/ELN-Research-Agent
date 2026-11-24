@@ -1006,3 +1006,68 @@ def test_discovery_v2_unwraps_zotero_raw_and_nested_data_metadata():
     assert "columnar void formation" in lit_by_key["ZOT_DATA"]["abstract"]
     assert lit_by_key["ZOT_DATA"]["year"] == "2024"
 
+
+def test_series_row_planned_state_and_zero_item_id_detected_as_missing_gap():
+    from eln_agent_v2.workflows.autonomous import _completed_series_item_ids, _is_missing_series_row
+
+    planned_row = {"item_id": 0, "slot_id": 2, "state": "Planned", "cells": [[]]}
+    measured_row = {"item_id": 61, "slot_id": 1, "state": "Measured", "cells": [[{"item_id": 61, "value": 24.5}]]}
+    zero_no_state_row = {"item_id": 0, "slot_id": 3, "cells": [[]]}
+
+    assert _is_missing_series_row(planned_row) is True
+    assert _is_missing_series_row(zero_no_state_row) is True
+    assert _is_missing_series_row(measured_row) is False
+
+    series_entry = {
+        "id": 401,
+        "title": "Live ELN Schema Series",
+        "table": {"rows": [measured_row, planned_row, zero_no_state_row]},
+    }
+    assert _completed_series_item_ids(series_entry) == {61}
+
+    ontology = load_ontology()
+    base = _multi_source_project()
+    proj = HarvestedProject(
+        project_id=15,
+        project_title=base.project_title,
+        items=base.items,
+        values_by_item=base.values_by_item,
+        series=[series_entry],
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="live-series-gap",
+    )
+    gateway = _FakeElnGateway(proj)
+    llm = ScriptedLLM(
+        [
+            {
+                "proposals": [
+                    {
+                        "statement": "Fill planned slot in [eln:series/401] anchored on [eln:item/61] (24.5 GPa).",
+                        "mechanism": "Unmeasured factor cell extends the calibrated sapphire baseline.",
+                        "supporting_eln_ids": ["[eln:item/61]", "[eln:series/401]"],
+                        "literature_anchors": [],
+                        "confounders_and_controls": ["Hold sapphire substrate and 50 nm Cr underlayer fixed."],
+                        "predicted_direction_or_range": "24.5 GPa.",
+                        "falsification_criterion": "Refuted if measured hardness drops below 23.0 GPa.",
+                    }
+                ]
+            }
+        ]
+    )
+    res = run_discovery_v2(
+        project_id=15,
+        llm=llm,
+        gateway=gateway,
+        zotero=None,
+        ontology=ontology,
+        guarded=True,
+    )
+    assert len(res.proposals) == 1
+    prompt_payload = json.loads(llm.calls[0]["prompt"])
+    series_summary = prompt_payload["series"][0]
+    assert series_summary["completed_count"] == 1
+    assert series_summary["missing_count"] == 2
+    assert any(r.get("slot_id") == 2 and r.get("state") == "Planned" for r in series_summary["missing_rows"])
+
+

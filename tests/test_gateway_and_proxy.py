@@ -1721,3 +1721,108 @@ def test_proxy_handles_zero_sentinels_series_target_folder_merge_and_eln_dates(t
         with pytest.raises(MCPError):
             mcp.call("get_series_table", series_id=2)
 
+
+def test_resolve_material_handles_tinizr_avoids_substrate_and_parses_string_properties():
+    item_tizrni_sapphire = {
+        "id": 443,
+        "title": "#27",
+        "description": "2.5 um TiZrNi on sapphire (Al2O3) with 100 Å W",
+    }
+    assert ElnGateway.resolve_material(item_tizrni_sapphire, None) == "TiZrNi"
+
+    item_substrate_first = {
+        "id": 444,
+        "title": "#28",
+        "description": "Deposited on stainless steel substrate, 2.5 um TiNiZr coating",
+    }
+    assert ElnGateway.resolve_material(item_substrate_first, None) == "TiNiZr"
+
+    item_string_properties = {
+        "id": 445,
+        "title": "#29",
+        "description": "Hardness test on sapphire (Al2O3) substrate",
+        "properties": "material: TiNiZr; substrate: sapphire; underlayer: 100 Å W",
+    }
+    assert ElnGateway.resolve_material(item_string_properties, None) == "TiNiZr"
+
+    item_substrate_only_desc = {
+        "id": 446,
+        "title": "#30",
+        "description": "Indentation test on sapphire (Al2O3) with 100 Å W",
+    }
+    assert ElnGateway.resolve_material(item_substrate_only_desc, None) == "unspecified"
+    assert ElnGateway.resolve_material(item_substrate_only_desc, item_tizrni_sapphire) == "TiZrNi"
+
+
+def test_holdout_temperature_hyphen_separator_and_non_temp_value_rows():
+    from eln_agent_v2.gateway.holdout import extract_max_temperature_c, extract_temperatures_c_from_text
+
+    assert extract_temperatures_c_from_text("TiNiZr_-600C specimen") == [600.0]
+    assert extract_temperatures_c_from_text("TiNiZr-750°C anneal") == [750.0]
+    assert extract_temperatures_c_from_text("Cryo test at -196 C") == [-196.0]
+
+    non_temp_row_with_units = {
+        "value_type": "Hardness",
+        "value": 650.0,
+        "units": "HV",
+        "description": "Measured at room temperature",
+    }
+    assert extract_max_temperature_c({"id": 1, "title": "Vickers"}, [non_temp_row_with_units]) is None
+
+    non_temp_row_no_units = {
+        "value_type": "Hardness",
+        "value": 650.0,
+        "units": "",
+        "description": "Room temperature plateau",
+    }
+    assert extract_max_temperature_c({"id": 2, "title": "Indent"}, [non_temp_row_no_units]) is None
+
+    kelvin_key_row = {
+        "key": "temp_k",
+        "label": "Anneal Temp",
+        "value": 873.15,
+        "units": "",
+    }
+    assert extract_max_temperature_c({"id": 3, "title": "Kelvin row"}, [kelvin_key_row]) == pytest.approx(600.0)
+
+    desc_explicit_temp = {
+        "value_type": "Hardness",
+        "value": 25.0,
+        "units": "GPa",
+        "description": "Annealed at 620 C",
+    }
+    assert extract_max_temperature_c({"id": 4, "title": "Desc temp"}, [desc_explicit_temp]) == pytest.approx(620.0)
+
+
+def test_proxy_hardens_project_stats_empty_allowed_projects_link_zero_and_tree_nodes(tmp_path: Path):
+    upstream_argv, upstream_log = _write_mock_eln_server(tmp_path)
+
+    spec_active = HoldoutSpec(allowed_projects=frozenset({15}), excluded_item_ids=frozenset({687}))
+    with MaskedMcpProxy(upstream_argv, spec_active) as proxy:
+        res_unscoped_stats = proxy.handle_tool_call("get_project_stats", {})
+        assert res_unscoped_stats.get("isError") is True
+
+        res_disallowed_tree = proxy.handle_tool_call("get_hypothesis_tree", {"project_id": 99})
+        assert not res_disallowed_tree.get("isError")
+        tree_payload = json.loads(res_disallowed_tree["content"][0]["text"])
+        assert tree_payload == {"nodes": [], "total": 0}
+
+        assert proxy._is_link_record_visible({"id": 687, "source_item_id": 0, "target_item_id": 0}) is False
+        assert proxy._is_link_record_visible({"id": 691, "source_item_id": 0, "target_item_id": 0}) is True
+
+    spec_empty = HoldoutSpec(allowed_projects=frozenset())
+    with MaskedMcpProxy(upstream_argv, spec_empty) as empty_proxy:
+        res_projs = empty_proxy.handle_tool_call("list_projects", {})
+        assert json.loads(res_projs["content"][0]["text"])["projects"] == []
+
+        res_items = empty_proxy.handle_tool_call("list_items", {})
+        assert json.loads(res_items["content"][0]["text"])["items"] == []
+
+        empty_proxy._ensure_series_meta()
+        assert empty_proxy._series_meta == {}
+
+    logged_calls = [json.loads(line) for line in upstream_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    unscoped_series_calls = [c for c in logged_calls if c["name"] == "list_series" and not c["arguments"]]
+    assert unscoped_series_calls == []
+
+
