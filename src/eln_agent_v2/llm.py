@@ -620,32 +620,6 @@ _OMP_LONG_SYSTEM_PROMPT_OVERRIDE = (
     "Follow all system instructions inside the attached prompt file strictly; "
     "ignore default coding-assistant instructions."
 )
-_OMP_ISOLATE_EXTENSION_TS = "\n".join(
-    [
-        'import { existsSync, readFileSync } from "node:fs";',
-        'import { dirname, join } from "node:path";',
-        'import { fileURLToPath } from "node:url";',
-        "",
-        'const sysPath = join(dirname(fileURLToPath(import.meta.url)), "system.txt");',
-        'const sysText = existsSync(sysPath) ? readFileSync(sysPath, "utf-8") : "";',
-        "",
-        "export default function (pi: any) {",
-        '  pi.on("before_agent_start", async () => {',
-        "    await pi.setActiveTools([]);",
-        "    return sysText ? { systemPrompt: sysText } : {};",
-        "  });",
-        '  pi.on("before_provider_request", async (ev: any) => {',
-        "    const p = ev.payload;",
-        '    if (p && typeof p === "object") {',
-        "      delete p.tools;",
-        "      delete p.tool_choice;",
-        "    }",
-        "    return p;",
-        "  });",
-        "}",
-        "",
-    ]
-)
 
 
 def _first_int(mapping: dict[str, Any], keys: tuple[str, ...]) -> int | None:
@@ -788,11 +762,8 @@ class OmpCliLLM:
     def _run_omp(self, user_prompt: str, system: str | None) -> tuple[str, int | None, int | None, float | None, float]:
         prefix = self._command_prefix()
         with tempfile.TemporaryDirectory(prefix="eln_omp_") as tmp_dir:
-            tmp_root = Path(tmp_dir)
-            ext_path = tmp_root / "omp_isolate.ts"
-            ext_path.write_text(_OMP_ISOLATE_EXTENSION_TS, encoding="utf-8")
-            prompt_path = tmp_root / "prompt.md"
-            argv = [*prefix, *_OMP_CLI_FLAGS, "-e", str(ext_path)]
+            prompt_path = Path(tmp_dir) / "prompt.md"
+            argv = [*prefix, *_OMP_CLI_FLAGS]
             if self.model_id:
                 argv.extend(["--model", self.model_id])
             if self.thinking:
@@ -800,7 +771,6 @@ class OmpCliLLM:
 
             prompt_body = user_prompt
             if system:
-                (tmp_root / "system.txt").write_text(system, encoding="utf-8")
                 if len(system) <= _OMP_SYSTEM_PROMPT_ARGV_LIMIT:
                     argv.extend(["--system-prompt", system])
                 else:

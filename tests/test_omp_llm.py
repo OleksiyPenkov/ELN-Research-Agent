@@ -510,7 +510,7 @@ def test_omp_cli_llm_devnull_stdin_thinking_only_error_which_and_b2_final_unwrap
     assert qa_res["answer_md"] == "Done inspecting."
 
 
-def test_omp_cli_llm_passes_no_title_and_ephemeral_isolation_extension(tmp_path: Path):
+def test_omp_cli_llm_isolates_without_extension_flags(tmp_path: Path):
     log_path = tmp_path / "isolate_calls.jsonl"
     shim = tmp_path / "isolate_omp.py"
     shim.write_text(
@@ -520,12 +520,10 @@ def test_omp_cli_llm_passes_no_title_and_ephemeral_isolation_extension(tmp_path:
                 "from pathlib import Path",
                 f"LOG_PATH = Path({str(log_path)!r})",
                 "argv = sys.argv[1:]",
-                "ext_path = Path(argv[argv.index('-e') + 1]) if '-e' in argv else None",
-                "ext_text = ext_path.read_text(encoding='utf-8') if ext_path and ext_path.is_file() else ''",
-                "sys_file = ext_path.parent / 'system.txt' if ext_path else None",
-                "sys_text = sys_file.read_text(encoding='utf-8') if sys_file and sys_file.is_file() else None",
+                "prompt_args = [a[1:] for a in argv if a.startswith('@')]",
+                "prompt_text = Path(prompt_args[-1]).read_text(encoding='utf-8') if prompt_args else ''",
                 "with LOG_PATH.open('a', encoding='utf-8') as f:",
-                "    f.write(json.dumps({'argv': argv, 'ext_name': ext_path.name if ext_path else None, 'ext_text': ext_text, 'sys_text': sys_text}) + '\\n')",
+                "    f.write(json.dumps({'argv': argv, 'prompt_text': prompt_text}) + '\\n')",
                 "ev = {'type': 'message_end', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': '{\"ok\": true}'}], 'usage': {'input': 50, 'output': 10}}}",
                 "sys.stdout.write(json.dumps(ev) + '\\n')",
             ]
@@ -549,17 +547,30 @@ def test_omp_cli_llm_passes_no_title_and_ephemeral_isolation_extension(tmp_path:
 
     for rec in records:
         argv = rec["argv"]
-        assert "--no-title" in argv
-        assert "-e" in argv
-        assert rec["ext_name"] == "omp_isolate.ts"
-        ext_text = rec["ext_text"]
-        assert "before_agent_start" in ext_text
-        assert "setActiveTools([])" in ext_text
-        assert "before_provider_request" in ext_text
-        assert "delete p.tools" in ext_text
-        assert "delete p.tool_choice" in ext_text
+        for flag in (
+            "--no-tools",
+            "--no-extensions",
+            "--no-skills",
+            "--no-rules",
+            "--no-context-files",
+            "--no-lsp",
+            "--no-title",
+        ):
+            assert flag in argv
+        for forbidden in ("-e", "--extension", "--hook", "--trusted-extension"):
+            assert forbidden not in argv
+            assert not any(a.startswith(f"{forbidden}=") for a in argv)
 
-    assert "Short system rule." in (records[0]["sys_text"] or "")
-    assert long_sys in (records[1]["sys_text"] or "")
-    assert records[2]["sys_text"] is None
+    argv0 = records[0]["argv"]
+    assert "--system-prompt" in argv0
+    assert "Short system rule." in argv0[argv0.index("--system-prompt") + 1]
+
+    argv1 = records[1]["argv"]
+    assert "--system-prompt" in argv1
+    override_sp = argv1[argv1.index("--system-prompt") + 1]
+    assert "attached prompt file" in override_sp
+    assert long_sys in records[1]["prompt_text"]
+
+    assert "--system-prompt" not in records[2]["argv"]
+    assert records[2]["prompt_text"] == "ping"
 
