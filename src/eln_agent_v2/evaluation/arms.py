@@ -797,9 +797,14 @@ def run_qa_arm(
             gw = ElnGateway(eln_mcp, holdout=holdout)
             ontology = load_ontology()
             guarded = arm == "V2_guarded"
+            v2_project_id = (
+                None
+                if (holdout.allowed_projects is not None and len(holdout.allowed_projects) > 1)
+                else project_id
+            )
             res = run_interactive_v2(
                 question=q_text,
-                project_id=project_id,
+                project_id=v2_project_id,
                 llm=llm,
                 gateway=gw,
                 zotero=zotero_gw,

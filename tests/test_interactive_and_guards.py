@@ -1501,6 +1501,252 @@ def test_interactive_v2_explicit_items_oxford_comma_hash_and_type_title_search_f
     assert res.evidence[0].value == pytest.approx(68.4)
 
 
+def test_normal_force_resolves_to_indentation_load_not_comparable():
+    from eln_agent_v2.reasoning import assess_pair
+
+    ontology = load_ontology()
+    assert ontology.resolve_quantity("Normal force") == "indentation_load"
+
+    proj = HarvestedProject(
+        project_id=15,
+        project_title="TiNiZr",
+        items=[
+            {
+                "id": 61,
+                "project_id": 15,
+                "parent_id": 0,
+                "title": "TiNiZr #9B",
+                "description": "Single-layer TiNiZr coating on steel annealed at 550 C.",
+                "material": "TiNiZr",
+            },
+            {
+                "id": 62,
+                "project_id": 15,
+                "parent_id": 61,
+                "title": "Indentation",
+                "description": "",
+                "notes": "New Protocol",
+                "material": "TiNiZr",
+            },
+        ],
+        values_by_item={
+            61: [{"id": 274, "item_id": 61, "value_type": "Hardness", "rec_type": "TEST_RESULT", "value": 25.3078, "units": "GPa"}],
+            62: [
+                {"id": 85, "item_id": 62, "value_type": "Normal force", "rec_type": "EXP_CONDITION", "value": 0.0005, "units": "N"},
+                {"id": 164, "item_id": 62, "value_type": "Hardness", "rec_type": "TEST_RESULT", "value": 1.314, "units": "GPa"},
+            ],
+        },
+        series=[],
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="normal_force",
+    )
+    llm = ScriptedLLM(
+        [
+            {
+                "direct_answer": "Child item [eln:item/62] (1.314 GPa [eln:value/164] at 0.0005 N [eln:value/85]) is not directly comparable to parent [eln:item/61] (25.3078 GPa [eln:value/274]).",
+                "evidence_table_md": "",
+                "scope_limitations_md": "",
+            }
+        ]
+    )
+    res = run_interactive_v2(
+        question="Does child Indentation item 62 (0.0005 N load, 1.314 GPa) contradict parent TiNiZr #9B (item 61, 25.3078 GPa)?",
+        project_id=15,
+        llm=llm,
+        gateway=_FakeElnGateway([proj]),
+        zotero=None,
+        ontology=ontology,
+        guarded=True,
+    )
+    h_parent = next(r for r in res.evidence if r.item_id == 61 and r.quantity_key == "hardness")
+    h_child = next(r for r in res.evidence if r.item_id == 62 and r.quantity_key == "hardness")
+    verdict = assess_pair(h_parent, h_child, ontology)
+    assert verdict.status == "not_comparable"
+    assert "indentation_load" in verdict.mismatch_factors
+    assert res.guard_report.ok is True
+    assert "## Evidence Table" not in res.full_markdown
+    assert "## Scope & Limitations" not in res.full_markdown
+
+
+def test_single_item_property_lookup_stays_scoped_and_prose_numbers_grounded():
+    import json
+
+    ontology = load_ontology()
+    items = [
+        {
+            "id": 61,
+            "project_id": 15,
+            "parent_id": 0,
+            "title": "TiNiZr #9B",
+            "description": "Single-layer TiNiZr alloy coating, 2.5 µm, on steel. Annealed at 550 °C.",
+            "material": "TiNiZr",
+        }
+    ] + [
+        {
+            "id": 200 + i,
+            "project_id": 15,
+            "parent_id": 0,
+            "title": f"TiNiZr #{i}",
+            "description": "Unrelated steel coating annealed at 500 °C.",
+            "material": "TiNiZr",
+        }
+        for i in range(1, 20)
+    ]
+    values_by_item = {
+        61: [
+            {
+                "id": 274,
+                "item_id": 61,
+                "value_type": "Hardness",
+                "rec_type": "TEST_RESULT",
+                "value": 25.3078,
+                "units": "GPa",
+                "description": "From TiNiZr_9B#1.mit (26 indents, STD 0.135)",
+            }
+        ],
+        **{
+            200 + i: [{"id": 300 + i, "item_id": 200 + i, "value_type": "Hardness", "rec_type": "TEST_RESULT", "value": 18.0 + i * 0.1, "units": "GPa"}]
+            for i in range(1, 20)
+        },
+    }
+    proj = HarvestedProject(
+        project_id=15,
+        project_title="TiNiZr",
+        items=items,
+        values_by_item=values_by_item,
+        series=[],
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="single_prop",
+    )
+    zot = _FakeZoteroGateway(
+        [{"key": "JEB2MUZM", "title": "TiZrNi paper", "year": 2024, "authors": ["Author"], "abstract": "QC decomposes above 620 C."}]
+    )
+    llm = ScriptedLLM(
+        [
+            {
+                "direct_answer": "TiNiZr #9B [eln:item/61] is 2.5 µm on steel annealed at 550 °C; hardness is 25.3078 GPa across 26 indents (STD 0.135) [eln:value/274]. Above 620 °C it decomposes [zotero:JEB2MUZM].",
+                "evidence_table_md": "",
+                "scope_limitations_md": "",
+            }
+        ]
+    )
+    res = run_interactive_v2(
+        question="What hardness, thickness, substrate, and annealing temperature are recorded for TiNiZr #9B (item 61)?",
+        project_id=15,
+        llm=llm,
+        gateway=_FakeElnGateway([proj]),
+        zotero=zot,
+        ontology=ontology,
+        guarded=True,
+    )
+    assert {r.item_id for r in res.evidence} == {61}
+    assert res.guard_report.ok is True
+    assert res.retry_count == 0
+    payload = json.loads(llm.calls[0]["prompt"])
+    assert payload["items"][0]["ref"] == "[eln:item/61]"
+    assert "26 indents" in payload["items"][0]["values"][0]["description"]
+
+    llm_bad = ScriptedLLM(
+        [
+            {"direct_answer": "Hardness is 99.4 GPa [eln:value/274].", "evidence_table_md": "", "scope_limitations_md": ""},
+            {"direct_answer": "Hardness is 88.8 GPa [eln:value/274].", "evidence_table_md": "", "scope_limitations_md": ""},
+        ]
+    )
+    res_bad = run_interactive_v2(
+        question="What hardness is recorded for item 61?",
+        project_id=15,
+        llm=llm_bad,
+        gateway=_FakeElnGateway([proj]),
+        zotero=None,
+        ontology=ontology,
+        guarded=True,
+    )
+    assert res_bad.retry_count == 1
+    assert "99.4" not in res_bad.full_markdown and "88.8" not in res_bad.full_markdown
+
+
+def test_fallback_is_bounded_wiki_doc_included_and_subset_excludes_outliers():
+    import json
+
+    ontology = load_ontology()
+    items = []
+    values_by_item = {}
+    for idx in range(1, 46):
+        iid = 300 + idx
+        items.append(
+            {
+                "id": iid,
+                "project_id": 15,
+                "parent_id": 0,
+                "title": f"TiNiZr #{idx}",
+                "description": "TiNiZr coating on steel.",
+                "material": "TiNiZr",
+                "files": [{"id": 1094, "filename": "goals.md", "extension": ".md"}] if idx == 1 else [],
+            }
+        )
+        val = 35.6 if idx == 4 else (18.0 + idx * 0.01)
+        values_by_item[iid] = [
+            {"id": 500 + idx, "item_id": iid, "value_type": "Hardness", "rec_type": "TEST_RESULT", "value": val, "units": "GPa"}
+        ]
+    proj = HarvestedProject(
+        project_id=15,
+        project_title="TiNiZr",
+        items=items,
+        values_by_item=values_by_item,
+        series=[],
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="bounded",
+    )
+
+    class _WikiGateway(_FakeElnGateway):
+        def read_text_file(self, file_id: int) -> str | None:
+            return "# Mirror Goals\nUse W seed layer and 30 periods max." if file_id == 1094 else None
+
+    stubborn = ScriptedLLM(
+        [
+            {"direct_answer": "Fake 99.4 GPa [eln:item/9999].", "evidence_table_md": "", "scope_limitations_md": ""},
+            {"direct_answer": "Still 88.8 GPa [eln:item/8888].", "evidence_table_md": "", "scope_limitations_md": ""},
+        ]
+    )
+    res_fb = run_interactive_v2(
+        question="Compute the mean hardness of items 301, 302, and 303, excluding outlier item 304.",
+        project_id=15,
+        llm=stubborn,
+        gateway=_WikiGateway([proj]),
+        zotero=None,
+        ontology=ontology,
+        guarded=True,
+    )
+    assert len(res_fb.full_markdown) < 6000
+    assert res_fb.guard_report.ok is True
+    payload = json.loads(stubborn.calls[0]["prompt"])
+    assert "[eln:file/1094]" in payload["known_refs"]
+    assert payload["items"][0]["documents"][0]["content"].startswith("# Mirror Goals")
+    subset_means = [d for d in res_fb.derived if d.op == "mean" and d.group_key == "requested_subset"]
+    assert subset_means and subset_means[0].value == pytest.approx((18.01 + 18.02 + 18.03) / 3.0)
+
+
+def test_generic_shared_child_title_does_not_expand_explicit_ids():
+    from eln_agent_v2.workflows.interactive import _extract_explicit_item_ids
+
+    items_by_id = {
+        61: {"id": 61, "title": "TiNiZr #9B"},
+        62: {"id": 62, "title": "Indentation"},
+        207: {"id": 207, "title": "Indentation"},
+        383: {"id": 383, "title": "Indentation"},
+        388: {"id": 388, "title": "Indentation"},
+    }
+    matched = _extract_explicit_item_ids(
+        "Does child Indentation item 62 contradict parent TiNiZr #9B (item 61)?",
+        items_by_id,
+    )
+    assert matched == {61, 62}
+
+
+
 
 
 

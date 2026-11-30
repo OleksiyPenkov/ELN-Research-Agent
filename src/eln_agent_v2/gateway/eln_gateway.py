@@ -270,6 +270,36 @@ class ElnGateway:
         rows = _unwrap_list(res, ("groups", "results", "items", "hits"))
         return rows[:limit]
 
+    def read_text_file(self, file_id: int) -> str | None:
+        tool_name = (
+            "extract_file_data"
+            if self._has_tool("extract_file_data")
+            else ("read_file_data" if self._has_tool("read_file_data") else None)
+        )
+        if tool_name is None:
+            return None
+        try:
+            res = self.mcp.call(tool_name, file_id=int(file_id))
+        except MCPError:
+            return None
+        if isinstance(res, str):
+            text = res.strip()
+            return text or None
+        if isinstance(res, Mapping):
+            data = res.get("data")
+            if isinstance(data, Mapping):
+                for key in ("body_md", "text", "content", "markdown"):
+                    val = data.get(key)
+                    if isinstance(val, str) and val.strip():
+                        return val.strip()
+            elif isinstance(data, str) and data.strip():
+                return data.strip()
+            for key in ("body_md", "text", "content", "markdown"):
+                val = res.get(key)
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+        return None
+
     @staticmethod
     def resolve_material(item: dict[str, Any], parent: dict[str, Any] | None = None) -> str:
         cand = _extract_material_from_item_self(item)

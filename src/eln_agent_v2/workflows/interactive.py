@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -76,18 +76,20 @@ _BROAD_INTENT_RE = re.compile(
     r"|planned"
     r"|unmeasured"
     r"|batch(?:es)?"
-    r"|anneal(?:ed|ing|s)?"
-    r"|temperatures?"
-    r"|pressures?"
-    r"|powers?"
-    r"|substrates?"
-    r"|underlayers?"
     r"|zotero"
     r"|literature"
     r"|papers?"
+    r"|reconcil(?:e|ed|es|ing|iation)"
     r")\b",
     re.IGNORECASE,
 )
+_COLLECTION_WIDE_RE = re.compile(
+    r"\b(?:all|other|remaining|whole\s+project|entire\s+project|series|taguchi|planned|unmeasured)\b",
+    re.IGNORECASE,
+)
+_LIT_INTENT_RE = re.compile(r"\b(?:zotero|literature|papers?|published|reconcil(?:e|ed|es|ing|iation))\b", re.IGNORECASE)
+_EXCLUDING_CLAUSE_RE = re.compile(r"\b(?:excluding|exclude|except)\b([^.?!]*)", re.IGNORECASE)
+_PLAIN_NUM_RE = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 _SERIES_INTENT_RE = re.compile(r"\b(?:series|taguchi|planned|unmeasured)\b", re.IGNORECASE)
 _HYPOTHESIS_INTENT_RE = re.compile(r"\bhypothes(?:is|es)\b", re.IGNORECASE)
 _LEX_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/\-]*")
@@ -259,6 +261,14 @@ def _extract_explicit_item_ids(question: str, items_by_id: dict[int, dict[str, A
     hyphen_tokens = {m.group(0).casefold() for m in _CODE_HYPHEN_RE.finditer(question)}
     q_low = question.casefold()
 
+    label_counts: dict[str, int] = {}
+    for item in items_by_id.values():
+        for lbl_key in ("title", "name", "code"):
+            lbl = str(item.get(lbl_key) or "").strip()
+            if len(lbl) >= 4:
+                k = lbl.casefold()
+                label_counts[k] = label_counts.get(k, 0) + 1
+
     for iid, item in items_by_id.items():
         title = str(item.get("title") or "").strip()
         name = str(item.get("name") or "").strip()
@@ -287,13 +297,20 @@ def _extract_explicit_item_ids(question: str, items_by_id: dict[int, dict[str, A
             continue
 
         for full_label in (title, name, code):
-            if len(full_label) >= 4:
+            if len(full_label) >= 4 and label_counts.get(full_label.casefold(), 0) <= 2:
                 pat = re.compile(rf"(?<![A-Za-z0-9]){re.escape(full_label)}(?![A-Za-z0-9])", re.IGNORECASE)
                 if pat.search(q_low):
                     matched.add(iid)
                     break
 
     return matched
+
+
+def _extract_excluded_item_ids(question: str, items_by_id: dict[int, dict[str, Any]]) -> set[int]:
+    excluded: set[int] = set()
+    for m in _EXCLUDING_CLAUSE_RE.finditer(question):
+        excluded.update(_extract_explicit_item_ids(m.group(1), items_by_id))
+    return excluded
 
 
 def _tokenize_lexical(text: str) -> set[str]:
@@ -369,6 +386,7 @@ def _select_relevant_projects(
     gateway: ElnGateway,
 ) -> list[HarvestedProject]:
     is_broad = bool(_BROAD_INTENT_RE.search(question))
+    is_collection_wide = bool(_COLLECTION_WIDE_RE.search(question))
     wants_series = bool(_SERIES_INTENT_RE.search(question))
     wants_hypotheses = bool(_HYPOTHESIS_INTENT_RE.search(question))
     q_tokens = _tokenize_lexical(question)
@@ -391,7 +409,7 @@ def _select_relevant_projects(
         explicit_ids = _extract_explicit_item_ids(question, items_by_id)
         precomputed.append((proj, items_by_id, children_by_parent, explicit_ids))
 
-    drop_non_matching_projects = len(projects) > 1 and not is_broad and any(
+    drop_non_matching_projects = len(projects) > 1 and (not is_broad or not is_collection_wide) and any(
         bool(explicit_ids) for _, _, _, explicit_ids in precomputed
     )
 
@@ -403,7 +421,7 @@ def _select_relevant_projects(
             selected_projects.append(proj)
             continue
 
-        if explicit_ids and not is_broad and len(explicit_ids) <= 4:
+        if explicit_ids and ((not is_broad and len(explicit_ids) <= 4) or (not is_collection_wide and len(explicit_ids) <= 12)):
             selected_ids = _expand_parent_and_children(explicit_ids, items_by_id, children_by_parent)
             kept_series: list[dict[str, Any]] = []
             kept_hyps = [
@@ -1004,6 +1022,30 @@ def _compute_derived(evidence: list[EvidenceRecord], ontology: Ontology) -> list
     return derived
 
 
+def _extract_zotero_fulltext_excerpt(fulltext: str, question: str, max_chars: int = 1500) -> str:
+    text = fulltext.strip()
+    if not text:
+        return ""
+    if len(text) <= max_chars:
+        return text
+    q_tokens = [t for t in _tokenize_lexical(question) if len(t) >= 3]
+    if q_tokens:
+        low = text.casefold()
+        best_pos = -1
+        for tok in q_tokens:
+            pos = low.find(tok)
+            if pos >= 0:
+                best_pos = pos
+                break
+        if best_pos > 150:
+            start = max(0, best_pos - 300)
+            end = min(len(text), start + max_chars)
+            prefix = "..." if start > 0 else ""
+            suffix = "..." if end < len(text) else ""
+            return f"{prefix}{text[start:end].strip()}{suffix}"
+    return text[: max_chars - 3].rstrip() + "..."
+
+
 def _fetch_zotero_anchors(
     question: str,
     zotero: ZoteroGateway | None,
@@ -1016,8 +1058,9 @@ def _fetch_zotero_anchors(
     except (MCPError, RuntimeError, OSError):
         return []
 
+    wants_lit_detail = bool(_LIT_INTENT_RE.search(question))
     anchors: list[dict[str, Any]] = []
-    for hit in hits:
+    for idx, hit in enumerate(hits):
         key = hit.get("key") or hit.get("item_key") or hit.get("id")
         if not key:
             continue
@@ -1026,14 +1069,47 @@ def _fetch_zotero_anchors(
             continue
         ref = f"[zotero:{key_str}]"
         known_refs.add(ref)
-        anchors.append(
-            {
-                "ref": ref,
-                "title": str(hit.get("title") or "").strip(),
-                "year": hit.get("year") or hit.get("date"),
-                "authors": hit.get("authors") or hit.get("creators") or [],
-            }
-        )
+        abstract = str(hit.get("abstract") or "").strip()
+        if len(abstract) > 1200:
+            abstract = abstract[:1197].rstrip() + "..."
+        anchor: dict[str, Any] = {
+            "ref": ref,
+            "title": str(hit.get("title") or "").strip(),
+            "year": hit.get("year") or hit.get("date"),
+            "authors": hit.get("authors") or hit.get("creators") or [],
+        }
+        if abstract:
+            anchor["abstract"] = abstract
+
+        if idx < 2 and (wants_lit_detail or not abstract):
+            notes_fn = getattr(zotero, "notes", None)
+            if callable(notes_fn):
+                try:
+                    raw_notes = notes_fn(key_str)
+                    note_texts: list[str] = []
+                    for nr in raw_notes:
+                        if isinstance(nr, Mapping):
+                            nt = str(nr.get("note") or nr.get("text") or "").strip()
+                        else:
+                            nt = str(nr or "").strip()
+                        if nt:
+                            note_texts.append(nt)
+                    if note_texts:
+                        joined = " | ".join(note_texts)
+                        anchor["notes"] = joined[:700] + ("..." if len(joined) > 700 else "")
+                except (MCPError, AttributeError, RuntimeError, OSError):
+                    pass
+            ft_fn = getattr(zotero, "fulltext", None)
+            if callable(ft_fn):
+                try:
+                    ft_raw = str(ft_fn(key_str) or "")
+                    excerpt = _extract_zotero_fulltext_excerpt(ft_raw, question, max_chars=1500)
+                    if excerpt:
+                        anchor["fulltext_excerpt"] = excerpt
+                except (MCPError, AttributeError, RuntimeError, OSError):
+                    pass
+
+        anchors.append(anchor)
     return anchors
 
 
@@ -1053,14 +1129,20 @@ def _format_conditions(rec: EvidenceRecord) -> str:
     return ", ".join(parts) if parts else "none"
 
 
-def _render_evidence_table(evidence: list[EvidenceRecord], ontology: Ontology) -> str:
+def _render_evidence_table(
+    evidence: list[EvidenceRecord],
+    ontology: Ontology,
+    *,
+    max_rows: int = 12,
+) -> str:
     if not evidence:
         return "No quantitative ELN evidence records were retrieved."
     lines = [
         "| Ref | Item | Material | Quantity | Value | Unit | Conditions | Source |",
         "|---|---|---|---|---|---|---|---|",
     ]
-    for rec in evidence:
+    shown = evidence[:max_rows]
+    for rec in shown:
         val_str = f"{rec.value:g}"
         if rec.tolerance is not None:
             val_str = f"{val_str} ± {rec.tolerance:g}"
@@ -1077,6 +1159,8 @@ def _render_evidence_table(evidence: list[EvidenceRecord], ontology: Ontology) -
             f"| {rec.ref} | [eln:item/{rec.item_id}] | {rec.material} | {rec.quantity_key} "
             f"| {val_str} | {unit_str} | {_format_conditions(rec)} | {rec.source_kind} |"
         )
+    if len(evidence) > max_rows:
+        lines.append(f"\n*(Showing {max_rows} of {len(evidence)} retrieved records.)*")
     return "\n".join(lines)
 
 
@@ -1085,18 +1169,20 @@ def _render_scope_limitations(
     pairs: list[PairVerdict],
     derived: list[DerivedMetric],
     zotero_anchors: list[dict[str, Any]],
+    *,
+    max_pairs: int = 8,
 ) -> str:
     bullets: list[str] = []
     if not evidence:
         bullets.append("- No numeric ELN measurement records matched the selected scope.")
-    not_comp = [p for p in pairs if p.status == "not_comparable"]
+    not_comp = [p for p in pairs if p.status == "not_comparable"][:max_pairs]
     for p in not_comp:
         factors = ", ".join(p.mismatch_factors) if p.mismatch_factors else "unspecified factors"
         bullets.append(
             f"- {p.a_ref} and {p.b_ref} are not comparable due to differing {factors}; "
             "they are not treated as a contradiction."
         )
-    skipped_any = sorted({r for m in derived for r in m.skipped_incompatible_refs})
+    skipped_any = sorted({r for m in derived for r in m.skipped_incompatible_refs})[:8]
     if skipped_any:
         bullets.append(
             f"- Sandboxed derived calculations excluded incompatible records: {', '.join(skipped_any)}."
@@ -1114,12 +1200,22 @@ def _render_deterministic_direct_answer(
     pairs: list[PairVerdict],
     zotero_anchors: list[dict[str, Any]],
     ontology: Ontology,
+    *,
+    preferred_item_ids: set[int] | None = None,
+    max_records: int = 12,
+    max_derived: int = 8,
+    max_pairs: int = 8,
 ) -> str:
     if not evidence:
         return "No quantitative ELN evidence records were found for the requested scope."
 
+    ordered = list(evidence)
+    if preferred_item_ids:
+        ordered.sort(key=lambda r: (0 if r.item_id in preferred_item_ids else 1))
+    shown_evidence = ordered[:max_records]
+
     sentences: list[str] = []
-    for rec in evidence:
+    for rec in shown_evidence:
         val_txt = f"{rec.value:g} {rec.unit}".strip()
         if rec.tolerance is not None:
             val_txt = f"{rec.value:g} ± {rec.tolerance:g} {rec.unit}".strip()
@@ -1127,16 +1223,26 @@ def _render_deterministic_direct_answer(
         sentences.append(
             f"{rec.material} {rec.quantity_key} is {val_txt} ({cond_txt}) {rec.ref} [eln:item/{rec.item_id}]."
         )
+    if len(ordered) > max_records:
+        sentences.append(f"({max_records} of {len(ordered)} retrieved records shown.)")
 
-    summary_ops = [m for m in derived if m.op in {"mean", "min", "max", "delta", "linear_slope", "pearson_r"}]
+    summary_ops = [
+        m for m in derived if m.op in {"mean", "min", "max", "range", "delta", "linear_slope", "pearson_r"}
+    ][:max_derived]
     for metric in summary_ops:
-        refs = ", ".join(metric.input_refs)
+        refs = ", ".join(metric.input_refs[:6])
+        if len(metric.input_refs) > 6:
+            refs += f", ... ({len(metric.input_refs)} total)"
         val_txt = f"{metric.value:.4g} {metric.unit}".strip() if metric.unit else f"{metric.value:.4g}"
         sentences.append(
             f"Verified {metric.op} for {metric.quantity_key} across {refs} is {val_txt}."
         )
 
-    for pair in pairs:
+    shown_refs = {rec.ref for rec in shown_evidence}
+    scoped_pairs = [p for p in pairs if p.a_ref in shown_refs and p.b_ref in shown_refs]
+    if not scoped_pairs:
+        scoped_pairs = pairs
+    for pair in scoped_pairs[:max_pairs]:
         if pair.status == "comparable_consistent" and pair.numeric_gap is not None:
             sentences.append(
                 f"{pair.a_ref} and {pair.b_ref} are comparable and consistent (gap {pair.numeric_gap:.4g})."
@@ -1152,7 +1258,7 @@ def _render_deterministic_direct_answer(
             )
 
     if zotero_anchors:
-        z_refs = ", ".join(a["ref"] for a in zotero_anchors)
+        z_refs = ", ".join(a["ref"] for a in zotero_anchors[:5])
         sentences.append(f"Related literature anchors: {z_refs}.")
 
     return " ".join(sentences)
@@ -1163,11 +1269,246 @@ def _assemble_full_markdown(
     evidence_table_md: str,
     scope_limitations_md: str,
 ) -> str:
-    return (
-        f"## Direct Answer\n\n{direct_answer.strip()}\n\n"
-        f"## Evidence Table\n\n{evidence_table_md.strip()}\n\n"
-        f"## Scope & Limitations\n\n{scope_limitations_md.strip()}"
-    )
+    direct = direct_answer.strip()
+    table = evidence_table_md.strip()
+    scope = scope_limitations_md.strip()
+    if not table and not scope:
+        return direct
+    parts = [f"## Direct Answer\n\n{direct}"]
+    if table:
+        parts.append(f"## Evidence Table\n\n{table}")
+    if scope:
+        parts.append(f"## Scope & Limitations\n\n{scope}")
+    return "\n\n".join(parts)
+
+
+def _build_item_context_rows(
+    projects: list[HarvestedProject],
+    gateway: Any,
+    known_refs: set[str],
+    *,
+    preferred_item_ids: set[int] | None = None,
+    max_items: int = 30,
+    max_text_files: int = 6,
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    all_entries: list[tuple[HarvestedProject, dict[str, Any], int]] = []
+    val_desc_by_ref: dict[str, str] = {}
+    for proj in projects:
+        for item in proj.items:
+            iid = _item_id_of(item)
+            if iid is not None:
+                all_entries.append((proj, item, iid))
+
+    if preferred_item_ids:
+        all_entries.sort(key=lambda e: (0 if e[2] in preferred_item_ids else 1, e[2]))
+    else:
+        all_entries.sort(key=lambda e: e[2])
+
+    item_rows: list[dict[str, Any]] = []
+    text_files_read = 0
+    read_fn = getattr(gateway, "read_text_file", None)
+
+    for proj, item, iid in all_entries[:max_items]:
+        entry: dict[str, Any] = {
+            "ref": f"[eln:item/{iid}]",
+            "title": str(item.get("title") or "").strip(),
+            "type": str(item.get("item_type") or item.get("type") or "").strip(),
+        }
+        parent_raw = item.get("parent_id") if "parent_id" in item else item.get("parent_item_id")
+        parent_id = _coerce_int(parent_raw)
+        if parent_id is not None and parent_id > 0:
+            entry["parent_ref"] = f"[eln:item/{parent_id}]"
+
+        for key in ("description", "properties", "notes"):
+            raw_val = item.get(key)
+            if isinstance(raw_val, str) and raw_val.strip():
+                txt = raw_val.strip()
+                entry[key] = txt[:1000] + ("..." if len(txt) > 1000 else "")
+            elif isinstance(raw_val, (dict, list)) and raw_val:
+                txt = json.dumps(raw_val, ensure_ascii=False)
+                entry[key] = txt[:800] + ("..." if len(txt) > 800 else "")
+
+        tags_raw = item.get("tags")
+        if isinstance(tags_raw, list) and tags_raw:
+            tags_clean = [
+                str(t.get("name") or t.get("tag") or "").strip() if isinstance(t, Mapping) else str(t).strip()
+                for t in tags_raw
+            ]
+            tags_clean = [t for t in tags_clean if t]
+            if tags_clean:
+                entry["tags"] = tags_clean
+
+        raw_vals = proj.values_by_item.get(iid, [])
+        if raw_vals:
+            val_entries: list[dict[str, Any]] = []
+            for v in raw_vals:
+                vid = _coerce_int(v.get("id") if "id" in v else v.get("value_id"))
+                vref = f"[eln:value/{vid}]" if vid is not None else f"[eln:item/{iid}]"
+                vdesc = str(v.get("description") or "").strip()
+                if vdesc and vid is not None:
+                    val_desc_by_ref[vref] = vdesc
+                ve: dict[str, Any] = {
+                    "ref": vref,
+                    "value_type": str(v.get("type_title") or v.get("value_type") or v.get("key") or "").strip(),
+                    "rec_type": str(v.get("rec_type") or "").strip(),
+                    "value": v.get("value"),
+                    "units": str(v.get("units") or v.get("unit") or "").strip(),
+                }
+                tol = v.get("tolerance")
+                if tol not in (None, 0, 0.0, ""):
+                    ve["tolerance"] = tol
+                if vdesc:
+                    ve["description"] = vdesc
+                val_entries.append(ve)
+            entry["values"] = val_entries
+
+        raw_files = item.get("files")
+        if isinstance(raw_files, list) and raw_files and callable(read_fn):
+            docs: list[dict[str, Any]] = []
+            for fmeta in raw_files:
+                if not isinstance(fmeta, Mapping):
+                    continue
+                fid = _coerce_int(fmeta.get("id") if "id" in fmeta else fmeta.get("file_id"))
+                if fid is None:
+                    continue
+                fname = str(fmeta.get("full_name") or fmeta.get("filename") or fmeta.get("file_name") or fmeta.get("title") or "").strip()
+                ext = str(fmeta.get("extension") or "").strip().lower()
+                is_text_doc = ext in {".md", ".txt"} or fname.lower().endswith((".md", ".txt"))
+                if is_text_doc and text_files_read < max_text_files:
+                    body = read_fn(fid)
+                    if body:
+                        text_files_read += 1
+                        fref = f"[eln:file/{fid}]"
+                        known_refs.add(fref)
+                        docs.append(
+                            {
+                                "ref": fref,
+                                "filename": fname,
+                                "content": body[:2500] + ("..." if len(body) > 2500 else ""),
+                            }
+                        )
+            if docs:
+                entry["documents"] = docs
+
+        item_rows.append(entry)
+
+    return item_rows, val_desc_by_ref
+
+
+def _compute_requested_subset_derived(
+    question: str,
+    projects: list[HarvestedProject],
+    evidence: list[EvidenceRecord],
+    ontology: Ontology,
+) -> list[DerivedMetric]:
+    items_by_id: dict[int, dict[str, Any]] = {}
+    for proj in projects:
+        for item in proj.items:
+            iid = _item_id_of(item)
+            if iid is not None:
+                items_by_id[iid] = item
+    if not items_by_id:
+        return []
+    explicit_ids = _extract_explicit_item_ids(question, items_by_id)
+    excluded_ids = _extract_excluded_item_ids(question, items_by_id)
+    included_ids = explicit_ids - excluded_ids
+    if len(included_ids) < 2 or not excluded_ids:
+        return []
+
+    by_quantity: dict[str, list[EvidenceRecord]] = {}
+    for rec in evidence:
+        if rec.item_id not in included_ids or rec.source_kind.upper() == "FILE_KV":
+            continue
+        q_key = ontology.resolve_quantity(rec.quantity_key) or normalize_key(rec.quantity_key)
+        by_quantity.setdefault(q_key, []).append(rec)
+
+    extras: list[DerivedMetric] = []
+    for recs in by_quantity.values():
+        if len(recs) < 2:
+            continue
+        min_metric: DerivedMetric | None = None
+        max_metric: DerivedMetric | None = None
+        for op in ("mean", "min", "max", "std", "delta"):
+            try:
+                computed = DerivedCalc.compute(op, recs, ontology)
+            except ValueError:
+                continue
+            for m in computed:
+                tagged = replace(m, group_key="requested_subset")
+                extras.append(tagged)
+                if op == "min":
+                    min_metric = tagged
+                elif op == "max":
+                    max_metric = tagged
+        if min_metric is not None and max_metric is not None and min_metric.input_refs == max_metric.input_refs:
+            extras.append(
+                DerivedMetric(
+                    op="range",
+                    quantity_key=min_metric.quantity_key,
+                    input_refs=min_metric.input_refs,
+                    value=max_metric.value - min_metric.value,
+                    unit=min_metric.unit,
+                    skipped_incompatible_refs=min_metric.skipped_incompatible_refs,
+                    group_key="requested_subset",
+                )
+            )
+    return extras
+
+
+def _collect_prose_numbers(
+    question: str,
+    item_rows: list[dict[str, Any]],
+    projects: list[HarvestedProject],
+    zotero_anchors: list[dict[str, Any]],
+    series_numbers: list[float],
+) -> list[float]:
+    nums: list[float] = list(series_numbers)
+
+    def _scan_text(text: Any) -> None:
+        if isinstance(text, (int, float)) and not isinstance(text, bool):
+            f = float(text)
+            if math.isfinite(f):
+                nums.append(f)
+            return
+        if not isinstance(text, str) or not text:
+            return
+        for m in _PLAIN_NUM_RE.finditer(text.replace("\u2212", "-")):
+            try:
+                f = float(m.group(0))
+            except ValueError:
+                continue
+            if math.isfinite(f):
+                nums.append(f)
+
+    _scan_text(question)
+    for row in item_rows:
+        for key in ("title", "description", "properties", "notes"):
+            _scan_text(row.get(key))
+        for tag in row.get("tags") or ():
+            _scan_text(tag)
+        for v in row.get("values") or ():
+            if isinstance(v, Mapping):
+                _scan_text(v.get("value"))
+                _scan_text(v.get("tolerance"))
+                _scan_text(v.get("description"))
+        for doc in row.get("documents") or ():
+            if isinstance(doc, Mapping):
+                _scan_text(doc.get("filename"))
+                _scan_text(doc.get("content"))
+
+    for proj in projects:
+        for frows in proj.file_kv.values():
+            for fr in frows:
+                if isinstance(fr, Mapping):
+                    _scan_text(fr.get("value"))
+                    _scan_text(fr.get("tolerance"))
+                    _scan_text(fr.get("description"))
+
+    for anch in zotero_anchors:
+        for key in ("title", "year", "abstract", "notes", "fulltext_excerpt"):
+            _scan_text(anch.get(key))
+
+    return nums
 
 
 def _build_synthesis_payload(
@@ -1180,8 +1521,11 @@ def _build_synthesis_payload(
     student_blind: bool,
     ontology: Ontology,
     series: list[dict[str, Any]] | None = None,
+    items: list[dict[str, Any]] | None = None,
+    val_desc_by_ref: dict[str, str] | None = None,
 ) -> str:
     ev_rows: list[dict[str, Any]] = []
+    desc_map = val_desc_by_ref or {}
     for rec in evidence:
         row: dict[str, Any] = {
             "ref": rec.ref,
@@ -1198,6 +1542,9 @@ def _build_synthesis_payload(
             "conditions": {k: {"value": v, "unit": u} for k, (v, u) in rec.conditions.items()},
             "source_kind": rec.source_kind,
         }
+        vdesc = desc_map.get(rec.ref)
+        if vdesc:
+            row["value_description"] = vdesc
         resolved = ontology.resolve_quantity(rec.quantity_key)
         if resolved is not None:
             try:
@@ -1214,6 +1561,7 @@ def _build_synthesis_payload(
         "question": question,
         "student_blind": student_blind,
         "known_refs": sorted(known_refs),
+        "items": items or [],
         "evidence": ev_rows,
         "pairs": [
             {
@@ -1244,21 +1592,10 @@ def _build_synthesis_payload(
     return json.dumps(payload, ensure_ascii=False)
 
 
-def _extract_sections(
-    payload: dict[str, Any],
-    evidence: list[EvidenceRecord],
-    pairs: list[PairVerdict],
-    derived: list[DerivedMetric],
-    zotero_anchors: list[dict[str, Any]],
-    ontology: Ontology,
-) -> tuple[str, str, str]:
+def _extract_sections(payload: dict[str, Any]) -> tuple[str, str, str]:
     direct = str(payload.get("direct_answer") or "").strip()
     table = str(payload.get("evidence_table_md") or "").strip()
     scope = str(payload.get("scope_limitations_md") or "").strip()
-    if not table:
-        table = _render_evidence_table(evidence, ontology)
-    if not scope:
-        scope = _render_scope_limitations(evidence, pairs, derived, zotero_anchors)
     return direct, table, scope
 
 
@@ -1292,6 +1629,15 @@ def run_interactive_v2(
 ) -> InteractiveV2Result:
     projects = gateway.harvest_projects(project_id=project_id)
     projects = _select_relevant_projects(question, projects, gateway)
+    all_items_by_id = {
+        iid: item
+        for proj in projects
+        for item in proj.items
+        for iid in (_item_id_of(item),)
+        if iid is not None
+    }
+    explicit_item_ids = _extract_explicit_item_ids(question, all_items_by_id)
+
     evidence, known_refs, _, stage2_usage = _harvest_evidence_and_context(
         projects,
         gateway,
@@ -1302,15 +1648,23 @@ def run_interactive_v2(
     zotero_anchors = _fetch_zotero_anchors(question, zotero, known_refs)
     pairs = _compute_pairs(evidence, ontology)
     derived = _compute_derived(evidence, ontology)
-    selected_item_ids = {
-        iid
-        for proj in projects
-        for item in proj.items
-        for iid in (_item_id_of(item),)
-        if iid is not None
-    }
+    derived.extend(_compute_requested_subset_derived(question, projects, evidence, ontology))
+    selected_item_ids = set(all_items_by_id)
     series_summary = _summarize_series_for_payload(projects, selected_item_ids)
     series_numbers = _extract_series_numbers(series_summary)
+    item_rows, val_desc_by_ref = _build_item_context_rows(
+        projects,
+        gateway,
+        known_refs,
+        preferred_item_ids=explicit_item_ids,
+    )
+    extra_allowed_numbers = _collect_prose_numbers(
+        question,
+        item_rows,
+        projects,
+        zotero_anchors,
+        series_numbers,
+    )
 
     system_prompt = _load_prompt_template()
     base_prompt = _build_synthesis_payload(
@@ -1323,6 +1677,8 @@ def run_interactive_v2(
         student_blind=student_blind,
         ontology=ontology,
         series=series_summary,
+        items=item_rows,
+        val_desc_by_ref=val_desc_by_ref,
     )
 
     usage: list[UsageRow] = list(stage2_usage)
@@ -1334,9 +1690,7 @@ def run_interactive_v2(
     )
     usage.append(u1)
 
-    direct_answer, evidence_table_md, scope_limitations_md = _extract_sections(
-        payload, evidence, pairs, derived, zotero_anchors, ontology
-    )
+    direct_answer, evidence_table_md, scope_limitations_md = _extract_sections(payload)
     full_markdown = _assemble_full_markdown(direct_answer, evidence_table_md, scope_limitations_md)
     guard_report = verify_synthesis(
         full_markdown,
@@ -1346,7 +1700,7 @@ def run_interactive_v2(
         known_refs,
         student_blind=student_blind,
         ontology=ontology,
-        extra_allowed_numbers=series_numbers,
+        extra_allowed_numbers=extra_allowed_numbers,
     )
     retry_count = 0
 
@@ -1380,9 +1734,7 @@ def run_interactive_v2(
             seed=seed,
         )
         usage.append(u2)
-        direct_answer, evidence_table_md, scope_limitations_md = _extract_sections(
-            payload2, evidence, pairs, derived, zotero_anchors, ontology
-        )
+        direct_answer, evidence_table_md, scope_limitations_md = _extract_sections(payload2)
         full_markdown = _assemble_full_markdown(direct_answer, evidence_table_md, scope_limitations_md)
         guard_report = verify_synthesis(
             full_markdown,
@@ -1392,12 +1744,17 @@ def run_interactive_v2(
             known_refs,
             student_blind=student_blind,
             ontology=ontology,
-            extra_allowed_numbers=series_numbers,
+            extra_allowed_numbers=extra_allowed_numbers,
         )
 
     if not guard_report.ok or not direct_answer.strip():
         direct_answer = _render_deterministic_direct_answer(
-            evidence, derived, pairs, zotero_anchors, ontology
+            evidence,
+            derived,
+            pairs,
+            zotero_anchors,
+            ontology,
+            preferred_item_ids=explicit_item_ids,
         )
         evidence_table_md = _render_evidence_table(evidence, ontology)
         scope_limitations_md = _render_scope_limitations(evidence, pairs, derived, zotero_anchors)
@@ -1416,7 +1773,7 @@ def run_interactive_v2(
         known_refs,
         student_blind=student_blind,
         ontology=ontology,
-        extra_allowed_numbers=series_numbers,
+        extra_allowed_numbers=extra_allowed_numbers,
     )
 
     return InteractiveV2Result(

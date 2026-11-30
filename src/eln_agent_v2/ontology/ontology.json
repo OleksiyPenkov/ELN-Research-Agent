@@ -254,6 +254,10 @@
         "max load",
         "applied load",
         "normal load",
+        "normal force",
+        "normal_force",
+        "fn",
+        "test load",
         "f_max",
         "p_max"
       ],
