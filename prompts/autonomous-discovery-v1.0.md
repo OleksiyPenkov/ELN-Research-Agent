@@ -30,6 +30,7 @@ Propose up to `max_proposals` concrete, testable, non-redundant scientific hypot
    - Cite ONLY identifiers listed in `known_refs` using canonical `[eln:...]` or `[zotero:<key>]` anchors.
    - Use **specimen** for coated samples and **substrate** for bare base plates, wafers, or slides.
    - Respect ontology units (including Angstroms for XRR/XRF multilayer thicknesses and default glass substrates for X-ray mirrors).
+   - In 3D optical profilometry or surface-profile measurements, bare ISO 4287 / 25178 descriptor labels (such as Pt = total primary profile height / step height, Ra, Rq, Rz, Sa, Sq) are profile parameters, not chemical element symbols (never interpret a profilometry descriptor "Pt" as platinum).
    - Never emit local workstation file paths or raw internal URIs.
    - Do not duplicate statements already covered in `hypotheses`; build on, refine, or test open gaps instead.
 
