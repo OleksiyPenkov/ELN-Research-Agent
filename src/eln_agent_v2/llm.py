@@ -205,6 +205,7 @@ class OpenAICompatibleLLM:
         enable_native_tools: bool = True,
         client: httpx.Client | None = None,
         transport: httpx.BaseTransport | None = None,
+        temperature: float | None = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.model_id = model_id
@@ -215,6 +216,7 @@ class OpenAICompatibleLLM:
         self.enable_native_tools = enable_native_tools
         self._client = client
         self._transport = transport
+        self.temperature = temperature
 
     def _endpoint(self) -> str:
         if self.base_url.endswith("/chat/completions"):
@@ -274,6 +276,8 @@ class OpenAICompatibleLLM:
         }
         if seed is not None:
             payload["seed"] = seed
+        if self.temperature is not None:
+            payload["temperature"] = self.temperature
         data, elapsed = self._post(payload)
         content = data["choices"][0]["message"].get("content") or ""
         parsed = _parse_json_object(content)
@@ -301,6 +305,8 @@ class OpenAICompatibleLLM:
                 payload["tool_choice"] = "auto"
             if seed is not None:
                 payload["seed"] = seed
+            if self.temperature is not None:
+                payload["temperature"] = self.temperature
             data, elapsed = self._post(payload)
             msg = data["choices"][0]["message"]
             text = msg.get("content") or ""
@@ -325,6 +331,8 @@ class OpenAICompatibleLLM:
         }
         if seed is not None:
             payload["seed"] = seed
+        if self.temperature is not None:
+            payload["temperature"] = self.temperature
         data, elapsed = self._post(payload)
         text = data["choices"][0]["message"].get("content") or ""
         json_payload = _parse_json_object(text)

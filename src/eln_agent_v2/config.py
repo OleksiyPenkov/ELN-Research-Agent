@@ -32,6 +32,7 @@ class AgentConfig:
     omp_bin: str = "omp"
     llm_thinking: str = ""
     enable_stage2_parser: bool = True
+    llm_temperature: float | None = 0.2
 
 
 def _parse_bool(raw: str | None, default: bool) -> bool:
@@ -65,6 +66,15 @@ def _parse_command(raw: str | None, *, posix: bool | None = None) -> tuple[str, 
     if not use_posix:
         tokens = [_unwrap_quotes(t) for t in tokens]
     return tuple(tokens)
+
+
+def _parse_optional_float(raw: str | None, default: float | None) -> float | None:
+    if raw is None or not raw.strip():
+        return default
+    val = raw.strip().lower()
+    if val in {"none", "default", "unset"}:
+        return None
+    return float(val)
 
 
 def load_config(env: Mapping[str, str] | None = None) -> AgentConfig:
@@ -109,4 +119,5 @@ def load_config(env: Mapping[str, str] | None = None) -> AgentConfig:
         omp_bin=omp_bin,
         llm_thinking=llm_thinking,
         enable_stage2_parser=_parse_bool(src.get("ELN_AGENT_STAGE2_PARSER"), True),
+        llm_temperature=_parse_optional_float(src.get("ELN_AGENT_LLM_TEMPERATURE"), 0.2),
     )

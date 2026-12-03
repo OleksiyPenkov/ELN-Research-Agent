@@ -274,6 +274,13 @@ def _collect_refs_from_tool_result(
                 except (TypeError, ValueError):
                     pass
 
+    _NESTED_TOOL_OVERRIDE = {
+        "files": "list_files",
+        "values": "get_values",
+        "series": "list_series",
+        "hypotheses": "list_hypotheses",
+        "nodes": "list_hypotheses",
+    }
     for nested_key in (
         "items",
         "groups",
@@ -290,8 +297,9 @@ def _collect_refs_from_tool_result(
     ):
         nested = payload.get(nested_key)
         if isinstance(nested, list):
+            child_tool = _NESTED_TOOL_OVERRIDE.get(nested_key, tool_name)
             _collect_refs_from_tool_result(
-                tool_name, nested, retrieved_items, retrieved_values, retrieved_zotero, known_refs
+                child_tool, nested, retrieved_items, retrieved_values, retrieved_zotero, known_refs
             )
 
 
@@ -826,6 +834,14 @@ def run_qa_arm(
                     if norm_ref.startswith("zotero:"):
                         retrieved_zotero_set.add(norm_ref[len("zotero:") :])
             c_items, c_vals, c_zot = extract_cited_ids(res.full_markdown)
+            val_to_item: dict[int, int] = {}
+            for rec in res.evidence:
+                r_items, r_vals, _ = extract_cited_ids(rec.ref)
+                for vid in r_vals:
+                    val_to_item.setdefault(vid, rec.item_id)
+            for vid in c_vals:
+                if vid in val_to_item:
+                    c_items.add(val_to_item[vid])
             return {
                 "arm": arm,
                 "question_id": q_id,

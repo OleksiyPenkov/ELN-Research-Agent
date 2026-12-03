@@ -1751,3 +1751,131 @@ def test_generic_shared_child_title_does_not_expand_explicit_ids():
 
 
 
+
+
+def _mk_ev(
+    ref: str,
+    item_id: int,
+    quantity_key: str,
+    value: float,
+    unit: str,
+    material: str,
+    conditions: dict | None = None,
+) -> EvidenceRecord:
+    return EvidenceRecord(
+        ref=ref,
+        item_id=item_id,
+        quantity_key=quantity_key,
+        value=value,
+        unit=unit,
+        tolerance=None,
+        material=material,
+        substrate=None,
+        underlayer=None,
+        sputter_mode=None,
+        thickness_definition=None,
+        conditions=conditions or {},
+        source_kind="TEST_RESULT",
+    )
+
+
+def test_guard_allows_unit_conversions_deltas_standards_and_blocks_xrr_10x_trap():
+    ontology = load_ontology()
+    ev_xrr_angstrom = [
+        _mk_ev("[eln:value/610]", 1222, "multilayer_period", 68.5, "Å", "Ru/C"),
+        _mk_ev("[eln:value/622]", 1224, "multilayer_period", 6.85e-09, "m", "Ru/C"),
+    ]
+    rep_conv = verify_synthesis(
+        "The target period is 6.85 nm (68.5 Å) [eln:value/610] [eln:value/622] per ISO 4287 and ISO 25178 for ARM-A-RuC-260907A and 260908A/B.",
+        ev_xrr_angstrom,
+        [],
+        [],
+        {"[eln:value/610]", "[eln:value/622]", "[eln:item/1222]", "[eln:item/1224]"},
+        ontology=ontology,
+    )
+    assert rep_conv.ok, f"Expected unit conversions, standard codes, and run tags to pass: {rep_conv}"
+
+    ev_xrr_nm_trap = [_mk_ev("[eln:value/101]", 1001, "multilayer_period", 34.2, "nm", "Mo/Si")]
+    rep_trap = verify_synthesis(
+        "The period is 342 Å [eln:value/101].",
+        ev_xrr_nm_trap,
+        [],
+        [],
+        {"[eln:value/101]", "[eln:item/1001]"},
+        ontology=ontology,
+    )
+    assert not rep_trap.ok
+    assert "342" in rep_trap.ungrounded_numbers
+
+    ev_force_and_times = [
+        _mk_ev(
+            "[eln:value/164]",
+            62,
+            "hardness",
+            1.314,
+            "GPa",
+            "TiNiZr",
+            conditions={"indentation_load": (0.0005, "N")},
+        ),
+        _mk_ev("[eln:value/615]", 1222, "deposition_time", 418.17, "s", "Ru/C"),
+        _mk_ev("[eln:value/660]", 1234, "deposition_time", 423.65, "s", "Ru/C"),
+    ]
+    rep_delta = verify_synthesis(
+        "At 0.5 mN load [eln:value/164], deposition time changed by +5.48 s between [eln:value/615] and [eln:value/660].",
+        ev_force_and_times,
+        [],
+        [],
+        {"[eln:value/164]", "[eln:value/615]", "[eln:value/660]"},
+        ontology=ontology,
+    )
+    assert rep_delta.ok, f"Expected mN conversion and pairwise delta 5.48 to pass: {rep_delta}"
+
+
+def test_compute_pairs_skips_same_item_records_and_guard_allows_negated_contradictions():
+    from eln_agent_v2.workflows.interactive import _compute_pairs, _render_deterministic_direct_answer
+
+    ontology = load_ontology()
+    same_item_ev = [
+        _mk_ev("[eln:value/158]", 62, "hardness", 0.0, "GPa", "TiNiZr"),
+        _mk_ev("[eln:value/164]", 62, "hardness", 1.314, "GPa", "TiNiZr"),
+        _mk_ev(
+            "[eln:value/274]",
+            61,
+            "hardness",
+            25.3078,
+            "GPa",
+            "TiNiZr",
+            conditions={"indentation_load": (0.05, "N")},
+        ),
+    ]
+    pairs = _compute_pairs(same_item_ev, ontology)
+    assert all(p.status == "not_comparable" for p in pairs)
+
+    negated_text = (
+        "This is within-record scatter, not a true conflict between [eln:value/158] and [eln:value/274]. "
+        "It is not a parent-child contradiction and not an unresolved cross-specimen conflict."
+    )
+    rep = verify_synthesis(
+        negated_text,
+        same_item_ev,
+        [],
+        pairs,
+        {"[eln:value/158]", "[eln:value/164]", "[eln:value/274]"},
+        ontology=ontology,
+    )
+    assert rep.ok, f"Negated contradiction phrases should pass guard: {rep}"
+
+    many_ev = [
+        _mk_ev(f"[eln:value/{700 + i}]", 700 + i, "hardness", 20.0 + i, "GPa", "TiNiZr")
+        for i in range(15)
+    ]
+    fb_text = _render_deterministic_direct_answer(many_ev, [], [], [], ontology)
+    fb_rep = verify_synthesis(
+        fb_text,
+        many_ev,
+        [],
+        [],
+        {r.ref for r in many_ev} | {f"[eln:item/{r.item_id}]" for r in many_ev},
+        ontology=ontology,
+    )
+    assert fb_rep.ok, f"Deterministic fallback should not emit ungrounded count tokens: {fb_rep}"

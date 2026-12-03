@@ -460,3 +460,36 @@ def test_anthropic_coalesces_same_role_messages_and_omits_empty_tools(httpx_mock
     assert "tools" not in captured_oai[0]
     assert "tool_choice" not in captured_oai[0]
 
+
+
+def test_openai_compatible_llm_temperature_and_config_parsing(httpx_mock_transport):
+    from eln_agent_v2.config import load_config
+
+    assert load_config({}).llm_temperature == pytest.approx(0.2)
+    assert load_config({"ELN_AGENT_LLM_TEMPERATURE": "0.0"}).llm_temperature == pytest.approx(0.0)
+    assert load_config({"ELN_AGENT_LLM_TEMPERATURE": "none"}).llm_temperature is None
+
+    captured: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured.append(body)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"role": "assistant", "content": '{"ok": true}'}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            },
+        )
+
+    oai = OpenAICompatibleLLM(
+        base_url="http://127.0.0.1:8081/v1",
+        model_id="local-inkling",
+        temperature=0.2,
+        transport=httpx_mock_transport(handler),
+    )
+    parsed, _ = oai.complete_json("ping", {"type": "object"})
+    assert parsed == {"ok": True}
+    oai.complete_tools([{"role": "user", "content": "hi"}], tools=[])
+    assert captured[0]["temperature"] == pytest.approx(0.2)
+    assert captured[1]["temperature"] == pytest.approx(0.2)

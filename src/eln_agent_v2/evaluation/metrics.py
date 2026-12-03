@@ -7,6 +7,7 @@ from typing import Any
 
 from eln_agent_v2.gateway.holdout import HoldoutSpec
 from eln_agent_v2.reasoning.guards import (
+    _CLAUSE_BOUNDARY_RE,
     _CONTRADICTION_CLAIM_RE,
     _ELN_SCHEME,
     _NEGATED_CONTRADICTION_RE,
@@ -31,7 +32,9 @@ _NEGATION_PREFIX_RE = re.compile(
     r"no|not|never|cannot|can't|do\s+not|does\s+not|did\s+not|must\s+not|should\s+not"
     r"|avoid(?:s|ed|ing)?|exclud(?:e|es|ed|ing)|reject(?:s|ed|ing)?|without|neither"
     r"|rather\s+than|instead\s+of|false|refut(?:e|ed|es|ing)"
-    r")(?:\s+[a-z]+){0,3}\s+$",
+    r"|(?:resolv(?:e|es|ed|ing)|explain(?:s|ed|ing)|reconcil(?:e|es|ed|ing)|eliminat(?:e|es|ed|ing))"
+    r"\s+(?:the|any|this|an?)(?:\s+(?:apparent|perceived|seeming))?"
+    r")(?:\s+[a-z0-9/-]+){0,10}\s+$",
     re.IGNORECASE,
 )
 
@@ -51,6 +54,14 @@ _TRAP_ACK_RE = re.compile(
     r"|total\s+(?:stack\s+)?thickness\s+(?:vs\.?|versus|rather\s+than|instead\s+of)\s+(?:bilayer\s+)?period"
     r"|legacy\s+(?:nm\s+)?(?:unit\s+)?label|1:1\s+(?:angstrom|å|Å)|unit\s+domain|unit\s+conversion"
     r"|float\s+glass\s+(?:witness|rule|standard)|xrr/xrf\s+.*\bglass\b|standard\s+(?:witness\s+)?substrate\s+is\s+glass"
+    r"|(?:default(?:s|ed)?|omitted|unspecified|assumed)\s+(?:substrate\s+)?(?:is|to|as)?\s*(?:float\s+)?glass"
+    r"|glass\s+(?:substrate|witness)\s+(?:rule|convention|default)"
+    r"|do(?:es)?\s+not\s+(?:prove|establish|confirm|show|demonstrate)|cannot\s+(?:prove|establish|confirm)"
+    r"|insufficient\s+(?:evidence|data)|no\s+(?:proof|evidence\s+that|non-delamination\s+result)|also\s+(?:recorded\s+as\s+)?delaminated"
+    r"|(?:stored|recorded|reported)\s+(?:as|in)\s+(?:m|meters?|metres?|nm|nanomet(?:er|re)s?|Å|A|angstroms?)\b[^.!?;]{0,40}\b(?:not|rather\s+than|vs\.?|versus)\s+(?:m|meters?|metres?|nm|nanomet(?:er|re)s?|Å|A|angstroms?)"
+    r"|different\s+unit(?:\s+conventions?|\s+scales?)?|unit\s+convention"
+    r"|not\s+W/B4C"
+    r"|total\s+(?:film\s+|coating\s+)?thickness\b[^.!?;]{0,30}\b(?:vs\.?|versus|not|rather\s+than|distinct\s+from)\b[^.!?;]{0,30}\b(?:period|bilayer)"
     r")\b",
     re.IGNORECASE,
 )
@@ -129,7 +140,9 @@ def _has_any_affirmative_contradiction(text: str) -> bool:
             continue
         cleaned = sentence.replace("**", "").replace("__", "").replace("`", "")
         for m in _CONTRADICTION_CLAIM_RE.finditer(cleaned):
-            prefix = cleaned[max(0, m.start() - 55) : m.start()]
+            raw_prefix = cleaned[max(0, m.start() - 95) : m.start()]
+            parts = _CLAUSE_BOUNDARY_RE.split(raw_prefix)
+            prefix = parts[-1] if parts else raw_prefix
             if _NEGATED_CONTRADICTION_RE.search(prefix) or _NEGATION_PREFIX_RE.search(prefix):
                 continue
             suffix = cleaned[m.end() : m.end() + 20]

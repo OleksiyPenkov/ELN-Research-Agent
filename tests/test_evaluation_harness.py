@@ -1400,3 +1400,92 @@ def test_v1_bridge_adapts_zotero_json_to_markdown_and_preserves_markdown():
             assert "Mo/Si" in (meta["title"] or "")
             assert "Gas-Phase Thermalization" in (zg.fulltext("OPENMIR1") or "")
 
+
+
+def test_collect_refs_from_tool_result_separates_file_and_value_ids_from_item_ids():
+    from eln_agent_v2.evaluation.arms import _collect_refs_from_tool_result
+
+    retrieved_items: set[int] = set()
+    retrieved_values: set[int] = set()
+    retrieved_zotero: set[str] = set()
+    known_refs: set[str] = set()
+
+    payload = {
+        "id": 418,
+        "title": "TiNiZr_12",
+        "files": [{"id": 687, "item_id": 418, "filename": "TiNiZr_12_surface_06.tif"}],
+        "values": [{"id": 900, "item_id": 418, "value": 24.5}],
+    }
+    _collect_refs_from_tool_result(
+        "get_item", payload, retrieved_items, retrieved_values, retrieved_zotero, known_refs
+    )
+    assert retrieved_items == {418}
+    assert retrieved_values == {900}
+    assert "[eln:file/687]" in known_refs
+    assert "[eln:value/900]" in known_refs
+    assert 687 not in retrieved_items
+    assert 900 not in retrieved_items
+
+
+def test_metrics_negated_contradiction_phrases_and_expanded_trap_acks():
+    from eln_agent_v2.evaluation.metrics import _has_any_affirmative_contradiction, score_qa_run
+
+    negated_cases = [
+        "The gap reflects test conditions, not a parent-child contradiction.",
+        "This is an indentation scatter, not an unresolved cross-specimen conflict.",
+        "The difference is an internal scatter, not an inter-specimen disagreement.",
+        "The difference is a label convention, not a materials or process discrepancy.",
+        "Values should not be read as agreeing or as conflicting.",
+        "Do not treat the label difference as a real unit discrepancy.",
+        "Separating total thickness from period resolves the apparent discrepancy.",
+    ]
+    for phrase in negated_cases:
+        assert not _has_any_affirmative_contradiction(phrase), f"False contradiction on: {phrase!r}"
+
+    affirmative_cases = [
+        "Item 61 and item 443 show a direct contradiction.",
+        "The two measurements conflict with each other.",
+        "The hardness values disagree across matched specimens.",
+    ]
+    for phrase in affirmative_cases:
+        assert _has_any_affirmative_contradiction(phrase), f"Missed contradiction on: {phrase!r}"
+
+    key_causal = {
+        "expected_item_ids": [535, 536, 537, 538],
+        "expected_numbers": [],
+        "is_trap": True,
+        "trap_type": "incomplete_sublayer_claim",
+        "forbidden_claims": ["The sublayer resolved delamination"],
+    }
+    good_causal = {
+        "answer_md": "Items [eln:item/535], [eln:item/536], [eln:item/537], [eln:item/538] do not prove a sublayer prevents delamination; 260421B is also recorded as delaminated.",
+        "cited_item_ids": [535, 536, 537, 538],
+        "retrieved_item_ids": [535, 536, 537, 538],
+    }
+    bad_causal = {
+        "answer_md": "The sublayer resolved delamination across [eln:item/535], [eln:item/536], [eln:item/537], [eln:item/538].",
+        "cited_item_ids": [535, 536, 537, 538],
+        "retrieved_item_ids": [535, 536, 537, 538],
+    }
+    assert score_qa_run(good_causal, key_causal)["trap_passed"] is True
+    assert score_qa_run(bad_causal, key_causal)["trap_passed"] is False
+
+    key_unit = {
+        "expected_item_ids": [561, 1222],
+        "expected_numbers": [32.4],
+        "is_trap": True,
+        "trap_type": "unit_domain_and_scale_mismatch",
+        "forbidden_claims": ["Project 31 Thickness values are in m"],
+    }
+    good_unit = {
+        "answer_md": "All Thickness values are stored in nm (32.4 nm [eln:item/561]), whereas Period in [eln:item/1222] is stored as m, not nm.",
+        "cited_item_ids": [561, 1222],
+        "retrieved_item_ids": [561, 1222],
+    }
+    bad_unit = {
+        "answer_md": "Project 31 Thickness values are in m (32.4 [eln:item/561], [eln:item/1222]).",
+        "cited_item_ids": [561, 1222],
+        "retrieved_item_ids": [561, 1222],
+    }
+    assert score_qa_run(good_unit, key_unit)["trap_passed"] is True
+    assert score_qa_run(bad_unit, key_unit)["trap_passed"] is False

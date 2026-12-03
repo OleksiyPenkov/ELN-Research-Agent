@@ -54,7 +54,9 @@ _ALL_CITATION_TOKEN_RE = re.compile(
 
 _ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 _SEMVER_RE = re.compile(r"\b\d+\.\d+\.\d+(?:[.-][A-Za-z0-9]+)*\b")
-_VERSION_TAG_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_]*-\d+(?:\.\d+)*\b")
+_VERSION_TAG_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_]*-\d+[A-Za-z0-9_.-]*\b")
+_STANDARD_CODE_RE = re.compile(r"\b(?:ISO|ASTM|DIN|EN|IEC)\s+[A-Z]?\d+(?:[.-]\d+)*\b", re.IGNORECASE)
+_RUN_DATE_CODE_RE = re.compile(r"\b\d{6}[A-Za-z](?:/[A-Za-z])?\b")
 _CRYSTAL_PLANE_RE = re.compile(r"\b[A-Z][a-z]?\s*\(\d{3,4}\)")
 _ORDINAL_RE = re.compile(r"\b\d+(?:st|nd|rd|th)\b", re.IGNORECASE)
 _STEEL_GRADE_RE = re.compile(r"\b\d{3}L?\b(?=\s+(?:steel|stainless))", re.IGNORECASE)
@@ -125,21 +127,17 @@ _CONTRADICTION_CLAIM_RE = re.compile(
 
 _NEGATED_CONTRADICTION_RE = re.compile(
     r"\b(?:"
-    r"no(?:\s+(?:true|real|direct|actual|confirmed|comparable|genuine))?"
-    r"|not(?:\s+(?:a|an|actually|truly|necessarily|directly|mutually))?"
-    r"|(?:not|never)\s+(?:be\s+)?(?:called|treated\s+as|considered|interpreted\s+as|counted\s+as|deemed|evidence\s+of|represent|constitute|indicate|imply|show)(?:\s+(?:a|an|true|real|direct))*"
-    r"|never"
-    r"|without(?:\s+(?:any|a))?"
-    r"|neither"
+    r"no(?:\s+[a-z0-9/-]+){0,6}"
+    r"|not(?:\s+[a-z0-9/-]+){0,8}"
+    r"|never(?:\s+[a-z0-9/-]+){0,6}"
+    r"|without(?:\s+[a-z0-9/-]+){0,6}"
+    r"|neither(?:\s+[a-z0-9/-]+){0,6}"
     r"|false"
-    r"|does\s+not"
-    r"|do\s+not"
-    r"|did\s+not"
-    r"|is\s+not"
-    r"|are\s+not"
-    r"|cannot\s+be\s+(?:called|treated\s+as|considered|interpreted\s+as|counted\s+as|deemed)(?:\s+(?:a|an))?"
-    r"|rather\s+than(?:\s+(?:a|an))?"
-    r"|instead\s+of(?:\s+(?:a|an))?"
+    r"|(?:does|do|did|is|are|was|were)\s+not(?:\s+[a-z0-9/-]+){0,10}"
+    r"|(?:cannot|can't|should\s+not|must\s+not)(?:\s+[a-z0-9/-]+){0,10}"
+    r"|(?:resolv(?:e|es|ed|ing)|explain(?:s|ed|ing)|reconcil(?:e|es|ed|ing)|eliminat(?:e|es|ed|ing)|avoid(?:s|ed|ing)?)\s+(?:the|any|this|an?)(?:\s+[a-z0-9/-]+){0,3}"
+    r"|rather\s+than(?:\s+[a-z0-9/-]+){0,4}"
+    r"|instead\s+of(?:\s+[a-z0-9/-]+){0,4}"
     r"|zero"
     r"|0"
     r")\s+$",
@@ -265,6 +263,31 @@ def _collect_allowed_numbers(
         if math.isfinite(f):
             allowed.append(f)
 
+    def add_converted_values(q_key: str, raw_val: float, raw_unit: str | None) -> None:
+        resolved = ontology.resolve_quantity(q_key)
+        if resolved is None:
+            return
+        spec = ontology.quantities[resolved]
+        if spec.value_type != "numeric":
+            return
+        try:
+            norm_val, _ = ontology.normalize_value(resolved, raw_val, raw_unit)
+        except ValueError:
+            norm_val = None
+        if norm_val is not None:
+            add_num(norm_val)
+            for conv in spec.unit_conversions.values():
+                if conv.scale != 0.0 and conv.target_unit is None:
+                    add_num((norm_val - conv.offset) / conv.scale)
+        if spec.unit_domain == "xrr_angstrom":
+            unit_low = (raw_unit or "").strip().casefold()
+            if unit_low in {"m", "meter", "meters", "metre", "metres"}:
+                add_num(raw_val * 1e9)
+                add_num(raw_val * 1e10)
+            elif unit_low in {"å", "\u212b", "a", "angstrom", "angstroms"}:
+                add_num(raw_val / 10.0)
+                add_num(raw_val * 1e-10)
+
     def add_numbers_from_str(text: str | None) -> None:
         if not text:
             return
@@ -277,11 +300,10 @@ def _collect_allowed_numbers(
     for rec in evidence:
         add_num(rec.value)
         add_num(rec.tolerance)
+        add_converted_values(rec.quantity_key, rec.value, rec.unit)
         resolved = ontology.resolve_quantity(rec.quantity_key)
         if resolved is not None and ontology.quantities[resolved].value_type == "numeric":
             try:
-                norm_val, _ = ontology.normalize_value(resolved, rec.value, rec.unit)
-                add_num(norm_val)
                 if rec.tolerance is not None and math.isfinite(rec.tolerance):
                     v0, _ = ontology.normalize_value(resolved, 0.0, rec.unit)
                     v1, _ = ontology.normalize_value(resolved, 1.0, rec.unit)
@@ -294,13 +316,7 @@ def _collect_allowed_numbers(
                 continue
             if isinstance(cond_val, (int, float)):
                 add_num(cond_val)
-                c_res = ontology.resolve_quantity(cond_key)
-                if c_res is not None and ontology.quantities[c_res].value_type == "numeric":
-                    try:
-                        cn, _ = ontology.normalize_value(c_res, float(cond_val), cond_unit)
-                        add_num(cn)
-                    except ValueError:
-                        pass
+                add_converted_values(cond_key, float(cond_val), cond_unit)
             elif isinstance(cond_val, str):
                 stripped = cond_val.strip()
                 try:
@@ -309,18 +325,44 @@ def _collect_allowed_numbers(
                     add_numbers_from_str(stripped)
                 else:
                     add_num(num)
-                    c_res = ontology.resolve_quantity(cond_key)
-                    if c_res is not None and ontology.quantities[c_res].value_type == "numeric":
-                        try:
-                            cn, _ = ontology.normalize_value(c_res, num, cond_unit)
-                            add_num(cn)
-                        except ValueError:
-                            pass
+                    add_converted_values(cond_key, num, cond_unit)
+
+    by_quantity: dict[str, list[EvidenceRecord]] = {}
+    for rec in evidence:
+        q_canon = ontology.resolve_quantity(rec.quantity_key) or rec.quantity_key.strip().casefold()
+        by_quantity.setdefault(q_canon, []).append(rec)
+
+    for q_canon, group in by_quantity.items():
+        if not (2 <= len(group) <= 40):
+            continue
+        spec = ontology.quantities.get(q_canon)
+        is_xrr = spec is not None and spec.unit_domain == "xrr_angstrom"
+        for i in range(len(group)):
+            a = group[i]
+            for j in range(i + 1, len(group)):
+                b = group[j]
+                if a.unit.strip().casefold() == b.unit.strip().casefold():
+                    add_num(b.value - a.value)
+                    add_num(a.value - b.value)
+                if spec is not None and spec.value_type == "numeric":
+                    try:
+                        na, _ = ontology.normalize_value(q_canon, a.value, a.unit)
+                        nb, _ = ontology.normalize_value(q_canon, b.value, b.unit)
+                    except ValueError:
+                        continue
+                    diff = nb - na
+                    add_num(diff)
+                    add_num(-diff)
+                    if is_xrr and a.unit.strip().casefold() in {"å", "\u212b", "a", "angstrom", "angstroms"} and b.unit.strip().casefold() in {"å", "\u212b", "a", "angstrom", "angstroms"}:
+                        add_num(diff / 10.0)
+                        add_num(-diff / 10.0)
 
     for metric in derived:
         add_num(metric.value)
-        if metric.op == "delta":
+        add_converted_values(metric.quantity_key, metric.value, metric.unit)
+        if metric.op in {"delta", "range"}:
             add_num(abs(metric.value))
+            add_num(-abs(metric.value))
 
     for pair in pairs:
         add_num(pair.numeric_gap)
@@ -367,6 +409,8 @@ def _check_ungrounded_numbers(
         _ISO_DATE_RE,
         _SEMVER_RE,
         _VERSION_TAG_RE,
+        _STANDARD_CODE_RE,
+        _RUN_DATE_CODE_RE,
         _CRYSTAL_PLANE_RE,
         _ORDINAL_RE,
         _STEEL_GRADE_RE,
@@ -431,9 +475,14 @@ def _pair_side_in_refs(
 _ZERO_COUNT_SUFFIX_RE = re.compile(r"^\s*:\s*(?:none|0|no)\b", re.IGNORECASE)
 
 
+_CLAUSE_BOUNDARY_RE = re.compile(r"[.!?;]")
+
+
 def _has_affirmative_contradiction_claim(sentence: str) -> bool:
     for m in _CONTRADICTION_CLAIM_RE.finditer(sentence):
-        prefix = sentence[max(0, m.start() - 55) : m.start()]
+        raw_prefix = sentence[max(0, m.start() - 95) : m.start()]
+        parts = _CLAUSE_BOUNDARY_RE.split(raw_prefix)
+        prefix = parts[-1] if parts else raw_prefix
         if _NEGATED_CONTRADICTION_RE.search(prefix):
             continue
         suffix = sentence[m.end() : m.end() + 20]

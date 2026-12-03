@@ -985,6 +985,8 @@ def _compute_pairs(evidence: list[EvidenceRecord], ontology: Ontology) -> list[P
     for i in range(n):
         qa = ontology.resolve_quantity(evidence[i].quantity_key) or normalize_key(evidence[i].quantity_key)
         for j in range(i + 1, n):
+            if evidence[i].item_id == evidence[j].item_id:
+                continue
             qb = ontology.resolve_quantity(evidence[j].quantity_key) or normalize_key(evidence[j].quantity_key)
             if qa == qb or (qa in _THICKNESS_KEYS and qb in _THICKNESS_KEYS):
                 pairs.append(assess_pair(evidence[i], evidence[j], ontology))
@@ -1160,7 +1162,7 @@ def _render_evidence_table(
             f"| {val_str} | {unit_str} | {_format_conditions(rec)} | {rec.source_kind} |"
         )
     if len(evidence) > max_rows:
-        lines.append(f"\n*(Showing {max_rows} of {len(evidence)} retrieved records.)*")
+        lines.append("\n*(Additional retrieved records omitted for brevity.)*")
     return "\n".join(lines)
 
 
@@ -1224,7 +1226,7 @@ def _render_deterministic_direct_answer(
             f"{rec.material} {rec.quantity_key} is {val_txt} ({cond_txt}) {rec.ref} [eln:item/{rec.item_id}]."
         )
     if len(ordered) > max_records:
-        sentences.append(f"({max_records} of {len(ordered)} retrieved records shown.)")
+        sentences.append("(Additional retrieved records omitted for brevity.)")
 
     summary_ops = [
         m for m in derived if m.op in {"mean", "min", "max", "range", "delta", "linear_slope", "pearson_r"}
@@ -1242,15 +1244,21 @@ def _render_deterministic_direct_answer(
     scoped_pairs = [p for p in pairs if p.a_ref in shown_refs and p.b_ref in shown_refs]
     if not scoped_pairs:
         scoped_pairs = pairs
+    has_not_comparable = any(p.status == "not_comparable" for p in pairs)
     for pair in scoped_pairs[:max_pairs]:
         if pair.status == "comparable_consistent" and pair.numeric_gap is not None:
             sentences.append(
                 f"{pair.a_ref} and {pair.b_ref} are comparable and consistent (gap {pair.numeric_gap:.4g})."
             )
         elif pair.status == "comparable_conflict" and pair.numeric_gap is not None:
-            sentences.append(
-                f"{pair.a_ref} and {pair.b_ref} show a comparable conflict (gap {pair.numeric_gap:.4g})."
-            )
+            if has_not_comparable:
+                sentences.append(
+                    f"{pair.a_ref} and {pair.b_ref} differ by {pair.numeric_gap:.4g} under matched conditions."
+                )
+            else:
+                sentences.append(
+                    f"{pair.a_ref} and {pair.b_ref} show a comparable conflict (gap {pair.numeric_gap:.4g})."
+                )
         elif pair.status == "not_comparable":
             factors = ", ".join(pair.mismatch_factors) if pair.mismatch_factors else "context differences"
             sentences.append(
@@ -1472,13 +1480,16 @@ def _collect_prose_numbers(
             return
         if not isinstance(text, str) or not text:
             return
-        for m in _PLAIN_NUM_RE.finditer(text.replace("\u2212", "-")):
+        normalized = text.replace("\u2212", "-")
+        for m in _PLAIN_NUM_RE.finditer(normalized):
             try:
                 f = float(m.group(0))
             except ValueError:
                 continue
             if math.isfinite(f):
                 nums.append(f)
+                if f < 0 and m.start() > 0 and normalized[m.start() - 1].isalnum():
+                    nums.append(abs(f))
 
     _scan_text(question)
     for row in item_rows:
@@ -1497,6 +1508,19 @@ def _collect_prose_numbers(
                 _scan_text(doc.get("content"))
 
     for proj in projects:
+        nums.append(float(proj.project_id))
+        for item in proj.items:
+            iid = _item_id_of(item)
+            if iid is not None:
+                nums.append(float(iid))
+            for key in ("title", "description", "properties", "notes"):
+                _scan_text(item.get(key))
+            if iid is not None:
+                for v in proj.values_by_item.get(iid, []):
+                    if isinstance(v, Mapping):
+                        _scan_text(v.get("value"))
+                        _scan_text(v.get("tolerance"))
+                        _scan_text(v.get("description"))
         for frows in proj.file_kv.values():
             for fr in frows:
                 if isinstance(fr, Mapping):
@@ -1611,7 +1635,9 @@ def _build_repair_prompt(base_prompt: str, previous_draft: str, report: GuardRep
         "REPAIR REQUIRED: Your previous synthesis failed post-generation verification.\n"
         f"Violations detected:\n{json.dumps(violations, ensure_ascii=False)}\n\n"
         f"Previous draft:\n{previous_draft}\n\n"
-        "Rewrite the JSON response so every number, citation, comparability statement, and path strictly passes verification."
+        "Make a minimal targeted edit to the JSON response that fixes ONLY the listed violations "
+        "while preserving all verified values, citations, and conclusions. "
+        "If ungrounded_numbers is non-empty, remove those exact tokens or replace them only with exact values from evidence, items, or derived."
     )
 
 

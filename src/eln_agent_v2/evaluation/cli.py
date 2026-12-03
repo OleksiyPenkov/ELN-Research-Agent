@@ -56,6 +56,7 @@ def _build_llm_from_config() -> LLMProtocol:
         cost_per_1m_in=cfg.llm_cost_per_1m_in,
         cost_per_1m_out=cfg.llm_cost_per_1m_out,
         enable_native_tools=cfg.llm_enable_native_tools,
+        temperature=cfg.llm_temperature,
     )
 
 
