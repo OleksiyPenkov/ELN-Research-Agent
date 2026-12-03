@@ -493,3 +493,102 @@ def test_openai_compatible_llm_temperature_and_config_parsing(httpx_mock_transpo
     oai.complete_tools([{"role": "user", "content": "hi"}], tools=[])
     assert captured[0]["temperature"] == pytest.approx(0.2)
     assert captured[1]["temperature"] == pytest.approx(0.2)
+
+
+def test_parse_json_object_repairs_invalid_latex_escapes_preserving_valid():
+    from eln_agent_v2.llm import _parse_json_object
+
+    raw = r'{"direct_answer": "Shift is \Delta = 4.2 \AA\nLine \"quoted\" \\kept \u00b1 0.1"}'
+    parsed = _parse_json_object(raw)
+    assert parsed is not None
+    ans = parsed["direct_answer"]
+    assert "\\Delta = 4.2 \\AA" in ans
+    assert "\nLine " in ans
+    assert '"quoted"' in ans
+    assert "\\kept" in ans
+    assert "\u00b1 0.1" in ans
+
+
+def test_openai_compatible_llm_complete_json_502_structured_output_recovery(httpx_mock_transport):
+    captured_unforced: list[dict] = []
+
+    def handler_unforced(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_unforced.append(body)
+        if "response_format" in body:
+            return httpx.Response(
+                502,
+                json={"error": {"code": "structured_output_failed", "message": "invalid \\escape"}},
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"role": "assistant", "content": r'{"direct_answer": "4.2 \AA"}'}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+            },
+        )
+
+    oai_unforced = OpenAICompatibleLLM(
+        base_url="http://127.0.0.1:8081/v1",
+        model_id="local-inkling",
+        temperature=0.6,
+        transport=httpx_mock_transport(handler_unforced),
+    )
+    parsed1, usage1 = oai_unforced.complete_json("ping", {"type": "object"}, seed=2)
+    assert parsed1 == {"direct_answer": "4.2 \\AA"}
+    assert len(captured_unforced) == 2
+    assert "response_format" not in captured_unforced[1]
+    assert captured_unforced[1]["seed"] == 2
+    assert usage1.input_tokens == 100
+    assert usage1.output_tokens == 20
+
+    captured_retry: list[dict] = []
+
+    def handler_seed_retry(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_retry.append(body)
+        if len(captured_retry) == 1:
+            return httpx.Response(
+                502,
+                json={"error": {"code": "structured_output_failed", "message": "not json"}},
+            )
+        if len(captured_retry) == 2:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"role": "assistant", "content": "## Plain markdown prose"}}],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 10},
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"role": "assistant", "content": '{"direct_answer": "Recovered"}'}}],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 15},
+            },
+        )
+
+    oai_retry = OpenAICompatibleLLM(
+        base_url="http://127.0.0.1:8081/v1",
+        model_id="local-inkling",
+        temperature=0.6,
+        transport=httpx_mock_transport(handler_seed_retry),
+    )
+    parsed2, usage2 = oai_retry.complete_json("ping", {"type": "object"}, seed=2)
+    assert parsed2 == {"direct_answer": "Recovered"}
+    assert len(captured_retry) == 3
+    assert captured_retry[2]["seed"] == 1002
+    assert "CRITICAL: Return ONLY a single valid JSON object" in captured_retry[2]["messages"][0]["content"]
+    assert usage2.input_tokens == 220
+    assert usage2.output_tokens == 25
+
+    def handler_bad_502(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(502, json={"error": {"code": "bad_gateway", "message": "upstream down"}})
+
+    oai_bad = OpenAICompatibleLLM(
+        base_url="http://127.0.0.1:8081/v1",
+        model_id="local-inkling",
+        transport=httpx_mock_transport(handler_bad_502),
+    )
+    with pytest.raises(httpx.HTTPStatusError):
+        oai_bad.complete_json("ping", {"type": "object"}, seed=2)

@@ -2420,26 +2420,31 @@ def run_interactive_v2(
     if not guard_report.ok:
         retry_count = 1
         repair_prompt = _build_repair_prompt(base_prompt, full_markdown, guard_report)
-        payload2, u2 = llm.complete_json(
-            prompt=repair_prompt,
-            schema=_SYNTHESIS_SCHEMA,
-            system=system_prompt,
-            seed=seed,
-        )
-        usage.append(u2)
-        direct_answer, evidence_table_md, scope_limitations_md = _extract_sections(payload2)
-        full_markdown = _assemble_full_markdown(direct_answer, evidence_table_md, scope_limitations_md)
-        guard_report = verify_synthesis(
-            full_markdown,
-            evidence,
-            derived,
-            pairs,
-            known_refs,
-            student_blind=student_blind,
-            ontology=ontology,
-            extra_allowed_numbers=extra_allowed_numbers,
-            question_numbers=question_numbers,
-        )
+        try:
+            payload2, u2 = llm.complete_json(
+                prompt=repair_prompt,
+                schema=_SYNTHESIS_SCHEMA,
+                system=system_prompt,
+                seed=seed,
+            )
+        except (ValueError, httpx.HTTPError):
+            payload2 = None
+            u2 = None
+        if payload2 is not None and u2 is not None:
+            usage.append(u2)
+            direct_answer, evidence_table_md, scope_limitations_md = _extract_sections(payload2)
+            full_markdown = _assemble_full_markdown(direct_answer, evidence_table_md, scope_limitations_md)
+            guard_report = verify_synthesis(
+                full_markdown,
+                evidence,
+                derived,
+                pairs,
+                known_refs,
+                student_blind=student_blind,
+                ontology=ontology,
+                extra_allowed_numbers=extra_allowed_numbers,
+                question_numbers=question_numbers,
+            )
 
     if not guard_report.ok or not direct_answer.strip():
         direct_answer = _render_deterministic_direct_answer(

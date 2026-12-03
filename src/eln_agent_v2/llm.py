@@ -67,8 +67,33 @@ def _estimate_cost(
     return (input_tokens * cost_per_1m_in + output_tokens * cost_per_1m_out) / 1_000_000.0
 
 
-def _parse_json_object(text: str) -> dict | None:
-    stripped = text.strip()
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
+
+
+def _repair_invalid_json_escapes(text: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        nxt = text[i + 1] if i + 1 < n else ""
+        if nxt in ("\\", '"', "/", "b", "f", "n", "r", "t"):
+            out.append(ch + nxt)
+            i += 2
+        elif nxt == "u" and i + 6 <= n and all(c in _HEX_CHARS for c in text[i + 2 : i + 6]):
+            out.append(text[i : i + 6])
+            i += 6
+        else:
+            out.append("\\\\")
+            i += 1
+    return "".join(out)
+
+
+def _extract_json_dict(stripped: str) -> dict | None:
     if not stripped:
         return None
     candidates = [stripped]
@@ -92,6 +117,47 @@ def _parse_json_object(text: str) -> dict | None:
         except json.JSONDecodeError:
             continue
     return None
+
+
+def _parse_json_object(text: str) -> dict | None:
+    stripped = text.strip()
+    if not stripped:
+        return None
+    parsed = _extract_json_dict(stripped)
+    if parsed is not None:
+        return parsed
+    if "\\" in stripped:
+        return _extract_json_dict(_repair_invalid_json_escapes(stripped))
+    return None
+
+
+def _is_structured_output_http_error(exc: httpx.HTTPStatusError) -> bool:
+    resp = exc.response
+    if resp is None or resp.status_code != 502:
+        return False
+    body = (resp.text or "").lower()
+    return any(tok in body for tok in ("structured_output", "valid json", "json schema"))
+
+
+def _merge_usage_rows(
+    rows: list[UsageRow],
+    model_id: str,
+    cost_per_1m_in: float,
+    cost_per_1m_out: float,
+) -> UsageRow:
+    in_vals = [r.input_tokens for r in rows if r.input_tokens is not None]
+    out_vals = [r.output_tokens for r in rows if r.output_tokens is not None]
+    in_tok = sum(in_vals) if in_vals else None
+    out_tok = sum(out_vals) if out_vals else None
+    seconds = sum(r.seconds for r in rows)
+    return UsageRow(
+        model_id=model_id,
+        input_tokens=in_tok,
+        output_tokens=out_tok,
+        seconds=seconds,
+        estimated_cost_usd=_estimate_cost(in_tok, out_tok, cost_per_1m_in, cost_per_1m_out),
+        tool_calls_requested=0,
+    )
 
 
 def _normalize_tool_args(raw: Any) -> dict:
@@ -278,12 +344,62 @@ class OpenAICompatibleLLM:
             payload["seed"] = seed
         if self.temperature is not None:
             payload["temperature"] = self.temperature
-        data, elapsed = self._post(payload)
-        content = data["choices"][0]["message"].get("content") or ""
-        parsed = _parse_json_object(content)
-        if parsed is None:
-            raise ValueError(f"Expected JSON object from {self.model_id}, got: {content[:200]!r}")
-        return parsed, self._usage_from_response(data, elapsed, 0)
+
+        usage_rows: list[UsageRow] = []
+        last_content = ""
+        parsed: dict | None = None
+        try:
+            data, elapsed = self._post(payload)
+            usage_rows.append(self._usage_from_response(data, elapsed, 0))
+            last_content = data["choices"][0]["message"].get("content") or ""
+            parsed = _parse_json_object(last_content)
+            if parsed is not None:
+                return parsed, usage_rows[0]
+        except httpx.HTTPStatusError as exc:
+            if not _is_structured_output_http_error(exc):
+                raise
+            unforced_payload: dict[str, Any] = {
+                "model": self.model_id,
+                "messages": payload["messages"],
+            }
+            if seed is not None:
+                unforced_payload["seed"] = seed
+            if self.temperature is not None:
+                unforced_payload["temperature"] = self.temperature
+            data_u, elapsed_u = self._post(unforced_payload)
+            usage_rows.append(self._usage_from_response(data_u, elapsed_u, 0))
+            last_content = data_u["choices"][0]["message"].get("content") or ""
+            parsed = _parse_json_object(last_content)
+            if parsed is not None:
+                return parsed, _merge_usage_rows(
+                    usage_rows, self.model_id, self.cost_per_1m_in, self.cost_per_1m_out
+                )
+
+        retry_sys = (
+            f"{sys_text}\n\n"
+            "CRITICAL: Return ONLY a single valid JSON object starting with { and ending with }. "
+            "Do not include prose outside JSON."
+        )
+        retry_payload: dict[str, Any] = {
+            "model": self.model_id,
+            "messages": [
+                {"role": "system", "content": retry_sys},
+                {"role": "user", "content": prompt},
+            ],
+        }
+        if seed is not None:
+            retry_payload["seed"] = seed + 1000
+        if self.temperature is not None:
+            retry_payload["temperature"] = self.temperature
+        data_r, elapsed_r = self._post(retry_payload)
+        usage_rows.append(self._usage_from_response(data_r, elapsed_r, 0))
+        last_content = data_r["choices"][0]["message"].get("content") or ""
+        parsed = _parse_json_object(last_content)
+        if parsed is not None:
+            return parsed, _merge_usage_rows(
+                usage_rows, self.model_id, self.cost_per_1m_in, self.cost_per_1m_out
+            )
+        raise ValueError(f"Expected JSON object from {self.model_id}, got: {last_content[:200]!r}")
 
     def complete_tools(
         self,

@@ -1995,3 +1995,43 @@ def test_r7_hypotheses_file_kv_exp_condition_lineage_doe_and_guards():
     long_ft = ("A" * 2000) + " Stress dropped from -1.51 GPa to -0.42 GPa with 20 nm B4C buffer." + ("B" * 600)
     excerpt = _extract_zotero_fulltext_excerpt(long_ft, "How does B4C buffer reduce stress in GPa?", max_chars=500)
     assert "-1.51 GPa" in excerpt and "B4C buffer" in excerpt
+
+
+def test_guarded_repair_failure_falls_back_to_deterministic_synthesis():
+    ont = load_ontology()
+    proj = HarvestedProject(
+        project_id=2,
+        project_title="Ru/C Test",
+        items=[{"id": 1001, "project_id": 2, "title": "Ru/C #1", "description": "", "material": "Ru/C"}],
+        values_by_item={1001: [{"id": 5002, "rec_type": "TEST_RESULT", "value_type": "Period", "value": 68.5, "units": "Å"}]},
+        series=[],
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="fb",
+    )
+    gw = _FakeElnGateway([proj])
+    zot = _FakeZoteroGateway([])
+
+    def _scripted_repair_boom(payload, spec):
+        if len(llm.calls) == 1:
+            return {
+                "direct_answer": "Period is 999.0 Å [eln:value/5002] [eln:item/1001].",
+                "evidence_table_md": "",
+                "scope_limitations_md": "",
+            }
+        raise ValueError("Expected JSON object from scripted, got: 'broken'")
+
+    llm = ScriptedLLM(_scripted_repair_boom)
+    res = run_interactive_v2(
+        question="What is the Period of Ru/C #1?",
+        project_id=2,
+        llm=llm,
+        gateway=gw,
+        zotero=zot,
+        ontology=ont,
+        guarded=True,
+        student_blind=False,
+    )
+    assert res.retry_count == 1
+    assert res.guard_report.ok is True
+    assert "68.5" in res.direct_answer
