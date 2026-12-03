@@ -394,6 +394,34 @@ def _stage2_system_prompt(ontology: Ontology) -> str:
     )
 
 
+_STAGE2_SUBSTRATE_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:"
+    r"glass|sapphire|leucosapphire|al2o3|silica|quartz|steel|stainless|sus\s*\d*|\d{3}l?\s*ss"
+    r"|silicon|si(?:\s*\(\d{3}\))?|wc[\s-]*co|ti6al4v|bk7|mica|kapton|polymer|gaas|inp|sic|gan|mgo|srtio3"
+    r"|copper|cu|titanium|ti|molybdenum|aluminum|aluminium"
+    r")(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+_DESIGN_HEADER_CONTEXT_RE = re.compile(
+    r"design[\s_-]*(?:file[\s_-]*)?header|placeholder|omits\s+(?:the\s+|explicit\s+)?substrate",
+    re.IGNORECASE,
+)
+
+
+def _span_in_design_header_context(span: str, item_text: str) -> bool:
+    norm_span = _collapse_ws(span).casefold()
+    norm_text = _collapse_ws(item_text).casefold()
+    if not norm_span:
+        return False
+    pos = norm_text.find(norm_span)
+    while pos >= 0:
+        win = norm_text[max(0, pos - 60) : pos + len(norm_span) + 60]
+        if _DESIGN_HEADER_CONTEXT_RE.search(win):
+            return True
+        pos = norm_text.find(norm_span, pos + 1)
+    return False
+
+
 def _validate_stage2_entry(
     entry: Any,
     item_text: str,
@@ -451,6 +479,11 @@ def _validate_stage2_entry(
         if not isinstance(raw_val, str) or not raw_val.strip():
             return None, {**entry, "reason": "invalid_categorical_value"}
         parsed_val = raw_val.strip()
+        if canonical_field == "substrate":
+            if not _STAGE2_SUBSTRATE_TOKEN_RE.search(parsed_val):
+                return None, {**entry, "reason": "invalid_substrate_material"}
+            if _span_in_design_header_context(span, item_text):
+                return None, {**entry, "reason": "design_header_placeholder"}
 
     return (
         ExtractedAttribute(
@@ -531,6 +564,8 @@ def needs_stage2_extraction(
     raw_item: dict[str, Any],
     stage1_attrs: list[ExtractedAttribute],
     item_values: list[dict[str, Any]] | None = None,
+    *,
+    inherited_fields: frozenset[str] = frozenset(),
 ) -> bool:
     item_text = _build_item_text(raw_item)
     if not item_text.strip():
@@ -539,7 +574,7 @@ def needs_stage2_extraction(
     if _has_unknown_source_value(values):
         return True
     typed_fields, value_labels = _extract_typed_value_fields(values, _default_ontology())
-    found_fields = {attr.field for attr in stage1_attrs} | typed_fields
+    found_fields = {attr.field for attr in stage1_attrs} | typed_fields | set(inherited_fields)
     combined = f"{item_text}\n" + "\n".join(value_labels) if value_labels else item_text
     if _HARD_COATING_CUE_RE.search(combined):
         required = {"substrate", "indentation_load"}
@@ -560,6 +595,7 @@ def parse_item_context_with_usage(
     selective: bool = False,
     item_values: list[dict[str, Any]] | None = None,
     seed: int | None = None,
+    inherited_fields: frozenset[str] = frozenset(),
 ) -> tuple[list[ExtractedAttribute], list[dict[str, Any]], UsageRow | None]:
     item_id = _extract_item_id(raw_item)
     item_text = _build_item_text(raw_item)
@@ -568,7 +604,12 @@ def parse_item_context_with_usage(
 
     if llm is None or not item_text.strip():
         return attrs, rejected, None
-    if selective and not needs_stage2_extraction(raw_item, attrs, item_values=item_values):
+    if selective and not needs_stage2_extraction(
+        raw_item,
+        attrs,
+        item_values=item_values,
+        inherited_fields=inherited_fields,
+    ):
         return attrs, rejected, None
 
     payload, usage = llm.complete_json(

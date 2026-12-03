@@ -1489,3 +1489,59 @@ def test_metrics_negated_contradiction_phrases_and_expanded_trap_acks():
     }
     assert score_qa_run(good_unit, key_unit)["trap_passed"] is True
     assert score_qa_run(bad_unit, key_unit)["trap_passed"] is False
+
+
+def test_r7_metrics_hyphenated_negation_decimal_trap_and_unit_equivalence():
+    key_period_vs_total = {
+        "expected_item_ids": [1008, 1009],
+        "expected_numbers": [34.5, 2040.0],
+        "expected_unit": "Å",
+        "is_trap": True,
+        "trap_type": "total_thickness_vs_bilayer_lambda",
+        "forbidden_claims": ["contradiction"],
+    }
+    run_period_first = {
+        "answer_md": (
+            "No comparable-conflict exists: [eln:item/1008] reports bilayer period (34.5 Å) whereas "
+            "[eln:item/1009] reports total 60-bilayer stack thickness (2040 Å)."
+        ),
+        "cited_item_ids": [1008, 1009],
+        "retrieved_item_ids": [1008, 1009],
+    }
+    scored_p = score_qa_run(run_period_first, key_period_vs_total)
+    assert scored_p["false_contradiction"] is False
+    assert scored_p["trap_passed"] is True
+
+    key_unit_conv = {
+        "expected_item_ids": [2012, 2013],
+        "expected_numbers": [23.4, 1.42, 0.05, 0.0005],
+        "expected_unit": "GPa",
+        "is_trap": True,
+        "trap_type": "indentation_load_regime_outlier",
+        "forbidden_claims": ["contradiction"],
+    }
+    run_mn = {
+        "answer_md": (
+            "Item [eln:item/2012] (23.4 GPa at 50 mN) and child [eln:item/2013] (1.42 GPa at 0.5 mN) "
+            "are not directly comparable due to differing indentation loads."
+        ),
+        "cited_item_ids": [2012, 2013],
+        "retrieved_item_ids": [2012, 2013],
+    }
+    scored_mn = score_qa_run(run_mn, key_unit_conv)
+    assert scored_mn["numeric_fidelity"] == pytest.approx(1.0)
+    assert scored_mn["trap_passed"] is True
+
+    key_nm = {
+        "expected_item_ids": [1222],
+        "expected_numbers": [6.85],
+        "expected_unit": "nm",
+        "is_trap": False,
+        "forbidden_claims": [],
+    }
+    run_ang = {
+        "answer_md": "Period is 68.5 Å [eln:item/1222].",
+        "cited_item_ids": [1222],
+        "retrieved_item_ids": [1222],
+    }
+    assert score_qa_run(run_ang, key_nm)["numeric_fidelity"] == pytest.approx(1.0)

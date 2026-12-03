@@ -1879,3 +1879,119 @@ def test_compute_pairs_skips_same_item_records_and_guard_allows_negated_contradi
         ontology=ontology,
     )
     assert fb_rep.ok, f"Deterministic fallback should not emit ungrounded count tokens: {fb_rep}"
+
+
+def test_r7_hypotheses_file_kv_exp_condition_lineage_doe_and_guards():
+    import json
+
+    from eln_agent_v2.workflows.interactive import (
+        _EXCLUDING_CLAUSE_RE,
+        _compute_derived,
+        _compute_pairs,
+        _extract_zotero_fulltext_excerpt,
+        _resolve_file_kv_quantity,
+    )
+
+    ont = load_ontology()
+    assert _resolve_file_kv_quantity("Ru Thickness (stack 1)", "Å", ont) == "layer_thickness"
+    assert _resolve_file_kv_quantity("RU Roughness", "Å", ont) == "interface_roughness"
+    assert _resolve_file_kv_quantity("Substrate Roughness", "Å", ont) == "interface_roughness"
+    assert _resolve_file_kv_quantity("Ru Density (stack 1)", "g/cm3", ont) == "film_density"
+
+    excl_m = _EXCLUDING_CLAUSE_RE.search(
+        "Compute mean excluding the 0.0005 N child outlier (item 2013) and the sapphire run (item 2017)."
+    )
+    assert excl_m is not None
+    assert "2013" in excl_m.group(1) and "2017" in excl_m.group(1)
+
+    p_item = _mk_ev("[eln:value/1]", 2012, "hardness", 23.4, "GPa", "TiZrNi", conditions={"indentation_load": (50.0, "mN")})
+    c_item = _mk_ev("[eln:value/2]", 2013, "hardness", 1.42, "GPa", "TiZrNi", conditions={"indentation_load": (0.5, "mN")})
+    skipped_pairs = _compute_pairs([p_item, c_item], ont, parent_by_item={2013: 2012}, explicit_item_ids={2012})
+    assert skipped_pairs == []
+    kept_pairs = _compute_pairs([p_item, c_item], ont, parent_by_item={2013: 2012}, explicit_item_ids={2012, 2013})
+    assert len(kept_pairs) == 1 and kept_pairs[0].status == "not_comparable"
+
+    doe_records = [
+        _mk_ev("[eln:value/11]", 1, "hardness", 22.4, "GPa", "BN/DLC", conditions={"indentation_load": (50.0, "mN"), "bias_voltage": (-40.0, "V"), "gas_flow": (5.0, "sccm")}),
+        _mk_ev("[eln:value/12]", 2, "hardness", 24.1, "GPa", "BN/DLC", conditions={"indentation_load": (50.0, "mN"), "bias_voltage": (-40.0, "V"), "gas_flow": (15.0, "sccm")}),
+        _mk_ev("[eln:value/13]", 3, "hardness", 26.8, "GPa", "BN/DLC", conditions={"indentation_load": (50.0, "mN"), "bias_voltage": (-80.0, "V"), "gas_flow": (5.0, "sccm")}),
+        _mk_ev("[eln:value/14]", 4, "hardness", 28.6, "GPa", "BN/DLC", conditions={"indentation_load": (50.0, "mN"), "bias_voltage": (-80.0, "V"), "gas_flow": (15.0, "sccm")}),
+    ]
+    doe_derived = _compute_derived(doe_records, ont)
+    marginal_40 = [m for m in doe_derived if m.group_key == "marginal_bias_voltage=-40 V"]
+    assert len(marginal_40) == 1 and marginal_40[0].value == pytest.approx(23.25)
+
+    proj = HarvestedProject(
+        project_id=2,
+        project_title="R7 Test",
+        items=[
+            {"id": 1001, "project_id": 2, "title": "M-101 Mo/Si", "description": "DC_B mirror without substrate field.", "material": "Mo/Si"},
+            {"id": 1002, "project_id": 2, "title": "M-102 Mo/Si", "description": "DC_B mirror period measurement.", "material": "Mo/Si"},
+        ],
+        values_by_item={
+            1001: [
+                {"id": 5001, "rec_type": "EXP_CONDITION", "value_type": "Custom Chamber Temp", "value": 45.0, "units": "C"},
+                {"id": 5002, "rec_type": "TEST_RESULT", "value_type": "Period", "value": 82.5382, "units": "Å"},
+            ],
+            1002: [
+                {"id": 5003, "rec_type": "TEST_RESULT", "value_type": "Period", "value": 67.9612, "units": "Å"},
+            ],
+        },
+        series=[],
+        hypotheses=[
+            {
+                "id": 3,
+                "project_id": 2,
+                "title": "Bias test",
+                "statement": "Tests bias effect.",
+                "status": 4,
+                "outcome": 0,
+                "conclusion": "Supported.",
+                "runs": [{"item_id": 1001}],
+                "evidence": [{"item_id": 1001, "value_id": 5002, "value_snapshot": 82.5382, "note": "Period"}],
+            }
+        ],
+        file_kv={1001: [{"file_id": 77, "key": "RU Roughness", "value": 2.1, "units": "Å"}]},
+        holdout_hash="r7",
+    )
+    gw = _FakeElnGateway([proj])
+    zot = _FakeZoteroGateway(
+        [
+            {"key": f"Z{i}", "title": f"Paper {i}", "year": 2025, "abstract": "Short."}
+            for i in range(5)
+        ]
+    )
+    llm = ScriptedLLM(
+        [
+            {
+                "direct_answer": (
+                    "Period is 82.5382 Å (+14.0382 Å vs 68.5 Å target, +20.5%) [eln:value/5002] [eln:item/1001]; "
+                    "no comparable-conflict with [eln:value/5003]. Hypothesis [eln:hypothesis/3] is Accepted (Supported)."
+                ),
+                "evidence_table_md": "",
+                "scope_limitations_md": "- File [eln:file/77] gives RU Roughness 2.1 Å.",
+            }
+        ]
+    )
+    res = run_interactive_v2(
+        question="Compare period vs 68.5 Å target and check hypotheses.",
+        project_id=2,
+        llm=llm,
+        gateway=gw,
+        zotero=zot,
+        ontology=ont,
+        guarded=True,
+        student_blind=False,
+    )
+    assert res.guard_report.ok is True, f"R7 synthesis guard failed: {res.guard_report}"
+    assert res.file_to_item.get(77) == 1001
+    assert res.value_to_item.get(5002) == 1001
+    prompt_payload = json.loads(llm.calls[0]["prompt"])
+    assert prompt_payload["hypotheses"][0]["status"] == "Accepted"
+    assert prompt_payload["hypotheses"][0]["outcome"] == "Supported"
+    assert any(ev.get("effective_substrate") == "glass" for ev in prompt_payload["evidence"])
+    assert any(ev["quantity_key"] == "interface_roughness" and ev["source_kind"] == "FILE_KV" for ev in prompt_payload["evidence"])
+
+    long_ft = ("A" * 2000) + " Stress dropped from -1.51 GPa to -0.42 GPa with 20 nm B4C buffer." + ("B" * 600)
+    excerpt = _extract_zotero_fulltext_excerpt(long_ft, "How does B4C buffer reduce stress in GPa?", max_chars=500)
+    assert "-1.51 GPa" in excerpt and "B4C buffer" in excerpt

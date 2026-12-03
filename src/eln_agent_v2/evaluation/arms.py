@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -824,9 +825,11 @@ def run_qa_arm(
             )
             retrieved_items = sorted({rec.item_id for rec in res.evidence})
             halluc_norm = {_normalize_ref(h) for h in res.guard_report.hallucinated_citations}
-            known_refs_set = {f"[eln:item/{rec.item_id}]" for rec in res.evidence} | {
-                rec.ref for rec in res.evidence
-            }
+            known_refs_set = (
+                set(res.known_refs)
+                | {f"[eln:item/{rec.item_id}]" for rec in res.evidence}
+                | {rec.ref for rec in res.evidence}
+            )
             retrieved_zotero_set: set[str] = set()
             for _, norm_ref in _extract_refs_from_text(res.full_markdown):
                 if norm_ref not in halluc_norm:
@@ -834,7 +837,7 @@ def run_qa_arm(
                     if norm_ref.startswith("zotero:"):
                         retrieved_zotero_set.add(norm_ref[len("zotero:") :])
             c_items, c_vals, c_zot = extract_cited_ids(res.full_markdown)
-            val_to_item: dict[int, int] = {}
+            val_to_item: dict[int, int] = dict(res.value_to_item)
             for rec in res.evidence:
                 r_items, r_vals, _ = extract_cited_ids(rec.ref)
                 for vid in r_vals:
@@ -842,6 +845,10 @@ def run_qa_arm(
             for vid in c_vals:
                 if vid in val_to_item:
                     c_items.add(val_to_item[vid])
+            for fm in re.finditer(r"(?:\[)?eln:files?/(\d+)(?:\])?", res.full_markdown, re.IGNORECASE):
+                fid = int(fm.group(1))
+                if fid in res.file_to_item:
+                    c_items.add(res.file_to_item[fid])
             return {
                 "arm": arm,
                 "question_id": q_id,

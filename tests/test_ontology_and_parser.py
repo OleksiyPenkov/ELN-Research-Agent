@@ -612,3 +612,48 @@ def test_selective_stage2_domain_aware_xray_mirrors_and_typed_values():
     assert needs_stage2_extraction(indent_typed_load_item, it_s1, item_values=indent_typed_values) is False
 
 
+def test_r7_ontology_quantities_and_stage2_substrate_validation_and_inheritance():
+    ont = load_ontology()
+    assert ont.normalize_value("film_density", 12300.0, "kg/m3") == (pytest.approx(12.3), "g/cm3")
+    assert ont.normalize_value("deposition_power", 0.16, "kW") == (pytest.approx(160.0), "W")
+    assert ont.normalize_value("working_pressure", 1.5, "mTorr") == (pytest.approx(0.199983), "Pa")
+    assert ont.normalize_value("bias_voltage", -80.0, "V") == (pytest.approx(-80.0), "V")
+    assert ont.normalize_value("gas_flow", 15.0, "sccm") == (pytest.approx(15.0), "sccm")
+
+    child_raw = {
+        "id": 2013,
+        "title": "TZ-550C Low-Load Child",
+        "description": "Low-load nanoindentation repeat on TZ-550C at 0.0005 N load.",
+    }
+    child_s1, _ = parse_item_context(child_raw, llm=None, ontology=ont)
+    assert needs_stage2_extraction(child_raw, child_s1, inherited_fields=frozenset()) is True
+    assert needs_stage2_extraction(child_raw, child_s1, inherited_fields=frozenset({"substrate"})) is False
+
+    bad_llm = ScriptedLLM(
+        lambda prompt, schema: {
+            "attributes": [
+                {"field": "substrate", "value": "TZ-550C", "unit": None, "verbatim_span": "TZ-550C"},
+            ]
+        }
+    )
+    attrs, rej = parse_item_context(child_raw, llm=bad_llm, ontology=ont)
+    assert not any(a.field == "substrate" for a in attrs)
+    assert len(rej) == 1 and rej[0]["reason"] == "invalid_substrate_material"
+
+    m110_raw = {
+        "id": 1010,
+        "title": "M-110 Witness",
+        "description": "Simulation design header lists Si(100) placeholder; deposition log omits explicit substrate.",
+    }
+    ph_llm = ScriptedLLM(
+        lambda prompt, schema: {
+            "attributes": [
+                {"field": "substrate", "value": "Si(100)", "unit": None, "verbatim_span": "Si(100)"},
+            ]
+        }
+    )
+    ph_attrs, ph_rej = parse_item_context(m110_raw, llm=ph_llm, ontology=ont)
+    assert not any(a.field == "substrate" for a in ph_attrs)
+    assert len(ph_rej) == 1 and ph_rej[0]["reason"] == "design_header_placeholder"
+
+

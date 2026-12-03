@@ -7,11 +7,14 @@
         "multilayer_period",
         "layer_thickness",
         "interface_roughness",
+        "film_density",
         "peak_reflectivity",
         "residual_stress",
         "sputter_mode",
         "thickness_definition",
-        "substrate"
+        "substrate",
+        "deposition_power",
+        "working_pressure"
       ]
     },
     "hard_coatings_indentation": {
@@ -28,7 +31,11 @@
         "wear_rate",
         "cof",
         "indent_count",
-        "std_dev"
+        "std_dev",
+        "deposition_power",
+        "working_pressure",
+        "bias_voltage",
+        "gas_flow"
       ]
     }
   },
@@ -466,6 +473,102 @@
       },
       "tolerance": {"abs": 0.0, "rel": 0.0},
       "notes": "Reported standard deviation accompanying an aggregated measurement; preserves measurement unit."
+    },
+    "film_density": {
+      "canonical_unit": "g/cm3",
+      "value_type": "numeric",
+      "role": "measurement",
+      "unit_domain": "density_gcm3",
+      "synonyms": [
+        "density",
+        "layer density",
+        "xrr density",
+        "mass density"
+      ],
+      "unit_conversions": {
+        "g/cm3": {"scale": 1.0, "offset": 0.0},
+        "g/cm^3": {"scale": 1.0, "offset": 0.0},
+        "gcm-3": {"scale": 1.0, "offset": 0.0},
+        "kg/m3": {"scale": 0.001, "offset": 0.0}
+      },
+      "tolerance": {"abs": 0.3, "rel": 0.05},
+      "notes": "Thin-film layer mass density in g/cm3."
+    },
+    "deposition_power": {
+      "canonical_unit": "W",
+      "value_type": "numeric",
+      "role": "condition",
+      "unit_domain": "power_w",
+      "synonyms": [
+        "power",
+        "sputter power",
+        "magnetron power",
+        "discharge power",
+        "target power"
+      ],
+      "unit_conversions": {
+        "W": {"scale": 1.0, "offset": 0.0},
+        "kW": {"scale": 1000.0, "offset": 0.0}
+      },
+      "tolerance": {"abs": 2.0, "rel": 0.02},
+      "notes": "Magnetron sputtering target/discharge power in W."
+    },
+    "working_pressure": {
+      "canonical_unit": "Pa",
+      "value_type": "numeric",
+      "role": "condition",
+      "unit_domain": "pressure_pa",
+      "synonyms": [
+        "pressure",
+        "ar pressure",
+        "gas pressure",
+        "sputter pressure",
+        "chamber pressure"
+      ],
+      "unit_conversions": {
+        "Pa": {"scale": 1.0, "offset": 0.0},
+        "mTorr": {"scale": 0.133322, "offset": 0.0},
+        "Torr": {"scale": 133.322, "offset": 0.0},
+        "mbar": {"scale": 100.0, "offset": 0.0}
+      },
+      "tolerance": {"abs": 0.02, "rel": 0.05},
+      "notes": "Working gas pressure normalized to Pa."
+    },
+    "bias_voltage": {
+      "canonical_unit": "V",
+      "value_type": "numeric",
+      "role": "condition",
+      "unit_domain": "voltage_v",
+      "synonyms": [
+        "substrate bias",
+        "bias",
+        "negative bias",
+        "dc bias voltage"
+      ],
+      "unit_conversions": {
+        "V": {"scale": 1.0, "offset": 0.0},
+        "kV": {"scale": 1000.0, "offset": 0.0}
+      },
+      "tolerance": {"abs": 2.0, "rel": 0.03},
+      "notes": "Substrate bias voltage in V."
+    },
+    "gas_flow": {
+      "canonical_unit": "sccm",
+      "value_type": "numeric",
+      "role": "condition",
+      "unit_domain": "flow_sccm",
+      "synonyms": [
+        "n2 flow",
+        "ar flow",
+        "flow rate",
+        "n2 flow rate",
+        "reactive gas flow"
+      ],
+      "unit_conversions": {
+        "sccm": {"scale": 1.0, "offset": 0.0}
+      },
+      "tolerance": {"abs": 0.5, "rel": 0.05},
+      "notes": "Process gas flow rate in sccm."
     }
   }
 }

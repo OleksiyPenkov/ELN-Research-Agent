@@ -6,6 +6,7 @@ import re
 from collections.abc import Iterable
 
 from eln_agent_v2.ontology.loader import Ontology, load_ontology
+from eln_agent_v2.reasoning.comparability import _UNDERLAYER_THICK_RE
 from eln_agent_v2.reasoning.models import (
     DerivedMetric,
     EvidenceRecord,
@@ -127,20 +128,20 @@ _CONTRADICTION_CLAIM_RE = re.compile(
 
 _NEGATED_CONTRADICTION_RE = re.compile(
     r"\b(?:"
-    r"no(?:\s+[a-z0-9/-]+){0,6}"
-    r"|not(?:\s+[a-z0-9/-]+){0,8}"
-    r"|never(?:\s+[a-z0-9/-]+){0,6}"
-    r"|without(?:\s+[a-z0-9/-]+){0,6}"
-    r"|neither(?:\s+[a-z0-9/-]+){0,6}"
+    r"no(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,6}"
+    r"|not(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,8}"
+    r"|never(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,6}"
+    r"|without(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,6}"
+    r"|neither(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,6}"
     r"|false"
-    r"|(?:does|do|did|is|are|was|were)\s+not(?:\s+[a-z0-9/-]+){0,10}"
-    r"|(?:cannot|can't|should\s+not|must\s+not)(?:\s+[a-z0-9/-]+){0,10}"
-    r"|(?:resolv(?:e|es|ed|ing)|explain(?:s|ed|ing)|reconcil(?:e|es|ed|ing)|eliminat(?:e|es|ed|ing)|avoid(?:s|ed|ing)?)\s+(?:the|any|this|an?)(?:\s+[a-z0-9/-]+){0,3}"
-    r"|rather\s+than(?:\s+[a-z0-9/-]+){0,4}"
-    r"|instead\s+of(?:\s+[a-z0-9/-]+){0,4}"
+    r"|(?:does|do|did|is|are|was|were)\s+not(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,10}"
+    r"|(?:cannot|can't|should\s+not|must\s+not)(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,10}"
+    r"|(?:resolv(?:e|es|ed|ing)|explain(?:s|ed|ing)|reconcil(?:e|es|ed|ing)|eliminat(?:e|es|ed|ing)|avoid(?:s|ed|ing)?)\s+(?:the|any|this|an?)(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,3}"
+    r"|rather\s+than(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,4}"
+    r"|instead\s+of(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,4}"
     r"|zero"
     r"|0"
-    r")\s+$",
+    r")(?:\s+|-)$",
     re.IGNORECASE,
 )
 
@@ -253,6 +254,7 @@ def _collect_allowed_numbers(
     pairs: list[PairVerdict],
     ontology: Ontology,
     extra_allowed_numbers: Iterable[float | int] | None = None,
+    question_numbers: Iterable[float | int] | None = None,
 ) -> list[float]:
     allowed: list[float] = []
 
@@ -311,6 +313,35 @@ def _collect_allowed_numbers(
             except ValueError:
                 pass
         add_numbers_from_str(rec.underlayer)
+        if rec.underlayer:
+            ul_m = _UNDERLAYER_THICK_RE.match(rec.underlayer.strip())
+            if ul_m:
+                ul_val = float(ul_m.group(1))
+                ul_u = ul_m.group(2).casefold()
+                if ul_u in {"å", "\u212b", "a", "angstrom", "angstroms"} or ul_m.group(2) in {"Å", "\u212b"}:
+                    ul_um = ul_val * 1e-4
+                elif ul_u == "nm":
+                    ul_um = ul_val * 1e-3
+                else:
+                    ul_um = ul_val
+                add_num(ul_um)
+                add_num(ul_um * 1000.0)
+                add_num(ul_um * 10000.0)
+                ct_entry = rec.conditions.get("coating_thickness")
+                if ct_entry is not None and isinstance(ct_entry[0], (int, float)):
+                    try:
+                        ct_um, _ = ontology.normalize_value("coating_thickness", float(ct_entry[0]), ct_entry[1])
+                        add_num(ct_um + ul_um)
+                        add_num((ct_um + ul_um) * 1000.0)
+                    except ValueError:
+                        pass
+                elif ontology.resolve_quantity(rec.quantity_key) == "coating_thickness":
+                    try:
+                        ct_um, _ = ontology.normalize_value("coating_thickness", rec.value, rec.unit)
+                        add_num(ct_um + ul_um)
+                        add_num((ct_um + ul_um) * 1000.0)
+                    except ValueError:
+                        pass
         for cond_key, (cond_val, cond_unit) in rec.conditions.items():
             if isinstance(cond_val, bool):
                 continue
@@ -353,9 +384,33 @@ def _collect_allowed_numbers(
                     diff = nb - na
                     add_num(diff)
                     add_num(-diff)
+                    if abs(na) > 1e-12:
+                        add_num(nb / na)
+                        add_num((nb - na) / abs(na) * 100.0)
+                    if abs(nb) > 1e-12:
+                        add_num(na / nb)
+                        add_num((na - nb) / abs(nb) * 100.0)
                     if is_xrr and a.unit.strip().casefold() in {"å", "\u212b", "a", "angstrom", "angstroms"} and b.unit.strip().casefold() in {"å", "\u212b", "a", "angstrom", "angstroms"}:
                         add_num(diff / 10.0)
                         add_num(-diff / 10.0)
+
+    if question_numbers is not None:
+        q_nums = [float(q) for q in question_numbers if not isinstance(q, bool) and math.isfinite(float(q)) and abs(float(q)) > 1e-12]
+        if q_nums:
+            for rec in evidence:
+                resolved = ontology.resolve_quantity(rec.quantity_key)
+                if resolved is None or ontology.quantities[resolved].value_type != "numeric":
+                    continue
+                try:
+                    nv, _ = ontology.normalize_value(resolved, rec.value, rec.unit)
+                except ValueError:
+                    continue
+                for qn in q_nums:
+                    ratio_q = abs(nv / qn)
+                    if 0.1 <= ratio_q <= 10.0:
+                        add_num(nv - qn)
+                        add_num(qn - nv)
+                        add_num((nv - qn) / abs(qn) * 100.0)
 
     for metric in derived:
         add_num(metric.value)
@@ -396,6 +451,7 @@ def _check_ungrounded_numbers(
     pairs: list[PairVerdict],
     ontology: Ontology,
     extra_allowed_numbers: Iterable[float | int] | None = None,
+    question_numbers: Iterable[float | int] | None = None,
 ) -> list[str]:
     target = _extract_numeric_target(draft_md).replace("\u2212", "-")
     masked = _ANY_HEADING_RE.sub("", target)
@@ -418,7 +474,14 @@ def _check_ungrounded_numbers(
     ):
         masked = pat.sub(" ", masked)
 
-    allowed = _collect_allowed_numbers(evidence, derived, pairs, ontology, extra_allowed_numbers)
+    allowed = _collect_allowed_numbers(
+        evidence,
+        derived,
+        pairs,
+        ontology,
+        extra_allowed_numbers,
+        question_numbers=question_numbers,
+    )
     ungrounded: list[str] = []
 
     for m in _NUMERIC_LITERAL_RE.finditer(masked):
@@ -545,9 +608,18 @@ def verify_synthesis(
     *,
     ontology: Ontology | None = None,
     extra_allowed_numbers: Iterable[float | int] | None = None,
+    question_numbers: Iterable[float | int] | None = None,
 ) -> GuardReport:
     ont = ontology if ontology is not None else _default_ontology()
-    ungrounded = _check_ungrounded_numbers(draft_md, evidence, derived, pairs, ont, extra_allowed_numbers)
+    ungrounded = _check_ungrounded_numbers(
+        draft_md,
+        evidence,
+        derived,
+        pairs,
+        ont,
+        extra_allowed_numbers,
+        question_numbers=question_numbers,
+    )
     hallucinated = _check_citations(draft_md, evidence, derived, known_refs)
     false_contradictions = _check_false_contradictions(draft_md, evidence, pairs)
     leaked = _find_leaked_paths(draft_md) if student_blind else []

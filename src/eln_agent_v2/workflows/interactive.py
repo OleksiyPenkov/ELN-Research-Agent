@@ -4,7 +4,7 @@ import json
 import math
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +25,13 @@ from eln_agent_v2.reasoning import (
     scrub_paths,
     verify_synthesis,
 )
-from eln_agent_v2.reasoning.comparability import normalize_key
+from eln_agent_v2.reasoning.comparability import (
+    _assess_pair,
+    _is_xray_mirror_quantity,
+    extract_group_key,
+    normalize_key,
+)
+from eln_agent_v2.reasoning.derived_calc import _cluster_comparable, _normalize_record_value
 
 PROMPT_PATH = Path(__file__).resolve().parents[3] / "prompts" / "interactive-research-v1.0.md"
 
@@ -40,7 +46,27 @@ _SYNTHESIS_SCHEMA: dict[str, Any] = {
 }
 
 _THICKNESS_KEYS = frozenset({"layer_thickness", "multilayer_period", "coating_thickness"})
-_X_TREND_CANDIDATES = ("anneal_temperature", "indentation_load", "coating_thickness")
+_X_TREND_CANDIDATES = (
+    "anneal_temperature",
+    "indentation_load",
+    "coating_thickness",
+    "working_pressure",
+    "deposition_power",
+    "bias_voltage",
+    "gas_flow",
+)
+_DOE_MARGINAL_FACTORS = ("bias_voltage", "gas_flow", "working_pressure", "deposition_power")
+_CONDITION_REC_TYPES = frozenset({"PROCESS", "EXP_CONDITION", "CONDITION", "0"})
+_HYP_STATUS_LABELS = {0: "Draft", 1: "Approved", 2: "Active", 3: "Submitted", 4: "Accepted", 5: "Abandoned"}
+_HYP_OUTCOME_LABELS = {0: "Supported", 1: "Refuted", 2: "Inconclusive"}
+_FILE_KV_STACK_SUFFIX_RE = re.compile(r"\s*\((?:stack|layer|sublayer|bilayer|fit|model)\s*#?\s*\d+\)\s*$", re.IGNORECASE)
+_FILE_KV_ROUGHNESS_RE = re.compile(r"\broughness$", re.IGNORECASE)
+_FILE_KV_DENSITY_RE = re.compile(r"\bdensity$", re.IGNORECASE)
+_FILE_KV_PERIOD_RE = re.compile(r"\bperiod$", re.IGNORECASE)
+_FILE_KV_THICKNESS_RE = re.compile(r"\bthickness$", re.IGNORECASE)
+_REF_ID_RE = re.compile(r"\[(?:eln:(?:item|value|file|series|hypothesis))/(\d+)\]", re.IGNORECASE)
+_EXPLICIT_POOL_WORDS_RE = re.compile(r"\b(?:mean|average|sum|total|range|min|max|std)\b", re.IGNORECASE)
+_CHILD_INTENT_RE = re.compile(r"\b(?:child|children|sub-?items?|repeats?|linked)\b", re.IGNORECASE)
 
 _EXPLICIT_ITEM_TAG_RE = re.compile(r"\[?\beln:item/(\d+)\b\]?", re.IGNORECASE)
 _EXPLICIT_SINGLE_ITEM_RE = re.compile(r"\bitem\s*#?\s*(\d+)\b", re.IGNORECASE)
@@ -88,7 +114,7 @@ _COLLECTION_WIDE_RE = re.compile(
     re.IGNORECASE,
 )
 _LIT_INTENT_RE = re.compile(r"\b(?:zotero|literature|papers?|published|reconcil(?:e|ed|es|ing|iation))\b", re.IGNORECASE)
-_EXCLUDING_CLAUSE_RE = re.compile(r"\b(?:excluding|exclude|except)\b([^.?!]*)", re.IGNORECASE)
+_EXCLUDING_CLAUSE_RE = re.compile(r"\b(?:excluding|exclude|except)\b((?:\d\.\d|[^.?!])*)", re.IGNORECASE)
 _PLAIN_NUM_RE = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 _SERIES_INTENT_RE = re.compile(r"\b(?:series|taguchi|planned|unmeasured)\b", re.IGNORECASE)
 _HYPOTHESIS_INTENT_RE = re.compile(r"\bhypothes(?:is|es)\b", re.IGNORECASE)
@@ -152,6 +178,9 @@ class InteractiveV2Result:
     guard_report: GuardReport
     retry_count: int
     usage: list[UsageRow]
+    known_refs: set[str] = field(default_factory=set)
+    value_to_item: dict[int, int] = field(default_factory=dict)
+    file_to_item: dict[int, int] = field(default_factory=dict)
 
 
 def _load_prompt_template() -> str:
@@ -361,22 +390,73 @@ def _item_lexical_tokens(item: Mapping[str, Any]) -> tuple[set[str], set[str]]:
     return _tokenize_lexical(" ".join(head_parts)), _tokenize_lexical(" ".join(body_parts))
 
 
+def _item_has_direct_measurements(iid: int, proj: HarvestedProject) -> bool:
+    if proj.file_kv.get(iid):
+        return True
+    for v in proj.values_by_item.get(iid, ()):
+        if not isinstance(v, Mapping):
+            continue
+        rt = str(v.get("rec_type") or "").strip().upper()
+        if rt not in _CONDITION_REC_TYPES:
+            return True
+    return False
+
+
+def _has_descendant_in_set(
+    iid: int,
+    target_ids: set[int],
+    children_by_parent: dict[int, list[int]],
+) -> bool:
+    stack = list(children_by_parent.get(iid, ()))
+    visited: set[int] = set()
+    while stack:
+        cid = stack.pop()
+        if cid in visited:
+            continue
+        visited.add(cid)
+        if cid in target_ids:
+            return True
+        stack.extend(children_by_parent.get(cid, ()))
+    return False
+
+
 def _expand_parent_and_children(
     seed_ids: set[int],
     items_by_id: dict[int, dict[str, Any]],
     children_by_parent: dict[int, list[int]],
+    *,
+    expand_children_for: set[int] | None = None,
 ) -> set[int]:
     expanded = set(seed_ids)
     for iid in list(seed_ids):
-        item = items_by_id.get(iid)
-        if item is not None:
+        curr = iid
+        visited_up: set[int] = {curr}
+        while True:
+            item = items_by_id.get(curr)
+            if item is None:
+                break
             parent_raw = item.get("parent_id") if "parent_id" in item else item.get("parent_item_id")
             parent_id = _coerce_int(parent_raw)
-            if parent_id is not None and parent_id > 0 and parent_id in items_by_id:
-                expanded.add(parent_id)
-        for child_id in children_by_parent.get(iid, ()):
-            if child_id in items_by_id:
-                expanded.add(child_id)
+            if parent_id is None or parent_id <= 0 or parent_id not in items_by_id or parent_id in visited_up:
+                break
+            expanded.add(parent_id)
+            visited_up.add(parent_id)
+            curr = parent_id
+
+        if expand_children_for is None:
+            for child_id in children_by_parent.get(iid, ()):
+                if child_id in items_by_id:
+                    expanded.add(child_id)
+        elif iid in expand_children_for:
+            stack = list(children_by_parent.get(iid, ()))
+            visited_down: set[int] = set()
+            while stack:
+                cid = stack.pop()
+                if cid in visited_down or cid not in items_by_id:
+                    continue
+                visited_down.add(cid)
+                expanded.add(cid)
+                stack.extend(children_by_parent.get(cid, ()))
     return expanded
 
 
@@ -407,11 +487,13 @@ def _select_relevant_projects(
             if parent_id is not None and parent_id > 0:
                 children_by_parent.setdefault(parent_id, []).append(iid)
         explicit_ids = _extract_explicit_item_ids(question, items_by_id)
-        precomputed.append((proj, items_by_id, children_by_parent, explicit_ids))
+        excluded_ids = _extract_excluded_item_ids(question, items_by_id)
+        precomputed.append((proj, items_by_id, children_by_parent, explicit_ids - excluded_ids if (explicit_ids - excluded_ids) else explicit_ids))
 
     drop_non_matching_projects = len(projects) > 1 and (not is_broad or not is_collection_wide) and any(
         bool(explicit_ids) for _, _, _, explicit_ids in precomputed
     )
+    wants_children = bool(_CHILD_INTENT_RE.search(question))
 
     selected_projects: list[HarvestedProject] = []
     for proj, items_by_id, children_by_parent, explicit_ids in precomputed:
@@ -421,8 +503,22 @@ def _select_relevant_projects(
             selected_projects.append(proj)
             continue
 
-        if explicit_ids and ((not is_broad and len(explicit_ids) <= 4) or (not is_collection_wide and len(explicit_ids) <= 12)):
-            selected_ids = _expand_parent_and_children(explicit_ids, items_by_id, children_by_parent)
+        excluded_ids = _extract_excluded_item_ids(question, items_by_id)
+        if explicit_ids and ((not is_broad and len(explicit_ids) <= 4) or (not is_collection_wide and len(explicit_ids) <= 12)) and not wants_hypotheses:
+            expand_children_for = {
+                iid
+                for iid in explicit_ids
+                if (not _item_has_direct_measurements(iid, proj))
+                or (wants_children and not _has_descendant_in_set(iid, explicit_ids, children_by_parent))
+            }
+            selected_ids = _expand_parent_and_children(
+                explicit_ids,
+                items_by_id,
+                children_by_parent,
+                expand_children_for=expand_children_for,
+            )
+            if excluded_ids:
+                selected_ids -= excluded_ids
             kept_series: list[dict[str, Any]] = []
             kept_hyps = [
                 h for h in proj.hypotheses if _extract_hypothesis_item_ids(h) & selected_ids
@@ -454,17 +550,35 @@ def _select_relevant_projects(
                     if score > 0:
                         scored.append((score, iid))
                 scored.sort(key=lambda pair: (-pair[0], pair[1]))
-                for _, iid in scored[:12]:
+                top_k = len(items_by_id) if (is_collection_wide and len(items_by_id) <= 30) else 12
+                for _, iid in scored[:top_k]:
                     candidate_ids.add(iid)
 
             if wants_series:
                 for s in proj.series:
                     candidate_ids.update(_extract_series_item_ids(s) & set(items_by_id))
 
+            if wants_hypotheses:
+                for h in proj.hypotheses:
+                    candidate_ids.update(_extract_hypothesis_item_ids(h) & set(items_by_id))
+
             if candidate_ids:
-                selected_ids = _expand_parent_and_children(candidate_ids, items_by_id, children_by_parent)
+                expand_children_for = {
+                    iid
+                    for iid in candidate_ids
+                    if (not _item_has_direct_measurements(iid, proj))
+                    or (wants_children and not _has_descendant_in_set(iid, candidate_ids, children_by_parent))
+                }
+                selected_ids = _expand_parent_and_children(
+                    candidate_ids,
+                    items_by_id,
+                    children_by_parent,
+                    expand_children_for=expand_children_for,
+                )
             else:
                 selected_ids = set(items_by_id)
+            if excluded_ids and (selected_ids - excluded_ids):
+                selected_ids -= excluded_ids
 
             kept_series = (
                 list(proj.series)
@@ -733,6 +847,7 @@ def _extract_item_context(
     selective: bool = True,
     item_values: list[dict[str, Any]] | None = None,
     seed: int | None = None,
+    inherited_fields: frozenset[str] = frozenset(),
 ) -> tuple[
     dict[str, str | None],
     dict[str, tuple[float | str, str | None]],
@@ -749,6 +864,7 @@ def _extract_item_context(
                 selective=selective,
                 item_values=item_values,
                 seed=seed,
+                inherited_fields=inherited_fields,
             )
         except (ValueError, RuntimeError, TimeoutError, OSError, httpx.HTTPError):
             attrs, _, usage = parse_item_context_with_usage(
@@ -793,6 +909,53 @@ def _extract_item_context(
     return top, conds, std_dev, attrs, usage
 
 
+def _resolve_file_kv_quantity(raw_key: str, raw_unit: str, ontology: Ontology) -> str | None:
+    resolved = ontology.resolve_quantity(raw_key)
+    if resolved is not None:
+        return resolved
+    cleaned = _FILE_KV_STACK_SUFFIX_RE.sub("", raw_key.strip()).strip()
+    if not cleaned:
+        return None
+    resolved = ontology.resolve_quantity(cleaned)
+    if resolved is not None:
+        return resolved
+    if _FILE_KV_ROUGHNESS_RE.search(cleaned):
+        return "interface_roughness"
+    if _FILE_KV_DENSITY_RE.search(cleaned):
+        return "film_density"
+    if _FILE_KV_PERIOD_RE.search(cleaned):
+        return "multilayer_period"
+    if _FILE_KV_THICKNESS_RE.search(cleaned):
+        if raw_unit.strip() in {"Å", "\u212b", "A", "angstrom", "angstroms"}:
+            return "layer_thickness"
+        return ontology.resolve_quantity("coating_thickness")
+    return None
+
+
+def _topological_item_order(items_by_id: dict[int, dict[str, Any]]) -> list[int]:
+    depth_cache: dict[int, int] = {}
+
+    def _depth(iid: int) -> int:
+        if iid in depth_cache:
+            return depth_cache[iid]
+        seen: set[int] = set()
+        curr: int | None = iid
+        d = 0
+        while curr is not None and curr in items_by_id and curr not in seen:
+            seen.add(curr)
+            item = items_by_id[curr]
+            p_raw = item.get("parent_id") if "parent_id" in item else item.get("parent_item_id")
+            pid = _coerce_int(p_raw)
+            if pid is None or pid <= 0 or pid not in items_by_id:
+                break
+            d += 1
+            curr = pid
+        depth_cache[iid] = d
+        return d
+
+    return sorted(items_by_id, key=lambda iid: (_depth(iid), iid))
+
+
 def _harvest_evidence_and_context(
     projects: list[HarvestedProject],
     gateway: ElnGateway,
@@ -808,6 +971,7 @@ def _harvest_evidence_and_context(
 
     for proj in projects:
         items_by_id: dict[int, dict[str, Any]] = {}
+        parent_by_item: dict[int, int] = {}
         for item in proj.items:
             raw_id = item.get("id") if "id" in item else item.get("item_id")
             if raw_id is None:
@@ -815,6 +979,10 @@ def _harvest_evidence_and_context(
             iid = int(raw_id)
             items_by_id[iid] = item
             known_refs.add(f"[eln:item/{iid}]")
+            p_raw = item.get("parent_id") if "parent_id" in item else item.get("parent_item_id")
+            pid = _coerce_int(p_raw)
+            if pid is not None and pid > 0:
+                parent_by_item[iid] = pid
 
         for s in proj.series:
             sid = s.get("id") if "id" in s else s.get("series_id")
@@ -829,8 +997,22 @@ def _harvest_evidence_and_context(
         context_by_item: dict[int, tuple[dict[str, str | None], dict[str, tuple[float | str, str | None]], float | None]] = {}
         measurement_rows_by_item: dict[int, list[tuple[dict[str, Any], str, float, str, str]]] = {}
 
-        for iid, item in items_by_id.items():
+        ordered_iids = _topological_item_order(items_by_id)
+        for iid in ordered_iids:
+            item = items_by_id[iid]
             item_values = proj.values_by_item.get(iid, [])
+            inherited_fields: set[str] = set()
+            curr_p = parent_by_item.get(iid)
+            visited_anc: set[int] = set()
+            while curr_p is not None and curr_p in context_by_item and curr_p not in visited_anc:
+                visited_anc.add(curr_p)
+                p_top, p_conds, _ = context_by_item[curr_p]
+                for tk, tv in p_top.items():
+                    if tv is not None:
+                        inherited_fields.add(tk)
+                inherited_fields.update(p_conds)
+                curr_p = parent_by_item.get(curr_p)
+
             top, conds, item_std, item_attrs, s2_usage = _extract_item_context(
                 item,
                 ontology,
@@ -838,6 +1020,7 @@ def _harvest_evidence_and_context(
                 selective=True,
                 item_values=item_values,
                 seed=seed,
+                inherited_fields=frozenset(inherited_fields),
             )
             attrs_by_item[iid] = item_attrs
             if s2_usage is not None:
@@ -880,30 +1063,50 @@ def _harvest_evidence_and_context(
                         unit = raw_unit or spec.canonical_unit
                         measurement_rows.append((v, q_canon, num_val, unit, rec_type))
                 else:
-                    if num_val is not None and rec_type.upper() != "PROCESS":
-                        measurement_rows.append((v, normalize_key(raw_q), num_val, raw_unit, rec_type))
+                    if num_val is not None:
+                        if rec_type.upper() in _CONDITION_REC_TYPES:
+                            conds[normalize_key(raw_q)] = (num_val, raw_unit or None)
+                        else:
+                            measurement_rows.append((v, normalize_key(raw_q), num_val, raw_unit, rec_type))
 
             context_by_item[iid] = (top, conds, item_std)
             measurement_rows_by_item[iid] = measurement_rows
 
-        for iid, item in items_by_id.items():
-            parent_raw = item.get("parent_id") if "parent_id" in item else item.get("parent_item_id")
-            parent_id = int(parent_raw) if parent_raw is not None else None
+        for iid in ordered_iids:
+            item = items_by_id[iid]
+            parent_id = parent_by_item.get(iid)
             parent_item = items_by_id.get(parent_id) if parent_id is not None else None
 
             top, conds, item_std = context_by_item[iid]
             merged_top = dict(top)
             merged_conds = dict(conds)
-            if parent_id is not None and parent_id in context_by_item:
-                p_top, p_conds, _ = context_by_item[parent_id]
+            curr_p = parent_id
+            visited_merge: set[int] = set()
+            while curr_p is not None and curr_p in context_by_item and curr_p not in visited_merge:
+                visited_merge.add(curr_p)
+                p_top, p_conds, _ = context_by_item[curr_p]
                 for k, v in p_top.items():
                     if merged_top[k] is None and v is not None:
                         merged_top[k] = v
                 for k, v in p_conds.items():
                     merged_conds.setdefault(k, v)
+                curr_p = parent_by_item.get(curr_p)
 
             measurement_rows = measurement_rows_by_item[iid]
             material = str(item.get("material") or gateway.resolve_material(item, parent_item))
+            if material in {"", "unspecified"} and parent_id is not None:
+                curr_m = parent_by_item.get(parent_id)
+                visited_m: set[int] = {parent_id}
+                while curr_m is not None and curr_m not in visited_m:
+                    visited_m.add(curr_m)
+                    anc_item = items_by_id.get(curr_m)
+                    if anc_item is None:
+                        break
+                    cand_m = str(anc_item.get("material") or gateway.resolve_material(anc_item, None))
+                    if cand_m and cand_m != "unspecified":
+                        material = cand_m
+                        break
+                    curr_m = parent_by_item.get(curr_m)
             desc = str(item.get("title") or item.get("description") or "").strip()
 
             for v, q_key, num_val, unit, rec_type in measurement_rows:
@@ -939,15 +1142,17 @@ def _harvest_evidence_and_context(
                 if fid is not None:
                     known_refs.add(f"[eln:file/{int(fid)}]")
                 raw_k = str(frow.get("key") or frow.get("name") or "").strip()
-                q_canon = ontology.resolve_quantity(raw_k) if raw_k else None
+                raw_u = str(frow.get("units") or frow.get("unit") or "").strip()
+                q_canon = _resolve_file_kv_quantity(raw_k, raw_u, ontology) if raw_k else None
                 if q_canon is None or ontology.quantities[q_canon].role != "measurement":
                     continue
                 num_val = _coerce_float(frow.get("value"))
                 if num_val is None:
                     continue
-                unit = str(frow.get("units") or frow.get("unit") or ontology.canonical_unit(q_canon)).strip()
+                unit = raw_u or ontology.canonical_unit(q_canon)
                 ref = f"[eln:file/{int(fid)}]" if fid is not None else f"[eln:item/{iid}]"
                 known_refs.add(ref)
+                file_desc = f"{desc} [{raw_k}]".strip() if raw_k else desc
                 evidence.append(
                     EvidenceRecord(
                         ref=ref,
@@ -963,7 +1168,7 @@ def _harvest_evidence_and_context(
                         thickness_definition=merged_top["thickness_definition"],
                         conditions={k: val for k, val in merged_conds.items() if k != q_canon},
                         source_kind="FILE_KV",
-                        description=desc,
+                        description=file_desc,
                     )
                 )
 
@@ -979,7 +1184,28 @@ def _build_evidence_and_refs(
     return evidence, known_refs
 
 
-def _compute_pairs(evidence: list[EvidenceRecord], ontology: Ontology) -> list[PairVerdict]:
+def _share_lineage(ia: int, ib: int, parent_by_item: Mapping[int, int]) -> bool:
+    for start, target in ((ia, ib), (ib, ia)):
+        curr: int | None = start
+        visited: set[int] = set()
+        while curr is not None and curr not in visited:
+            visited.add(curr)
+            pid = parent_by_item.get(curr)
+            if pid is None or pid <= 0:
+                break
+            if pid == target:
+                return True
+            curr = pid
+    return False
+
+
+def _compute_pairs(
+    evidence: list[EvidenceRecord],
+    ontology: Ontology,
+    *,
+    parent_by_item: Mapping[int, int] | None = None,
+    explicit_item_ids: set[int] | None = None,
+) -> list[PairVerdict]:
     pairs: list[PairVerdict] = []
     n = len(evidence)
     for i in range(n):
@@ -987,6 +1213,13 @@ def _compute_pairs(evidence: list[EvidenceRecord], ontology: Ontology) -> list[P
         for j in range(i + 1, n):
             if evidence[i].item_id == evidence[j].item_id:
                 continue
+            if parent_by_item and _share_lineage(evidence[i].item_id, evidence[j].item_id, parent_by_item):
+                if not (
+                    explicit_item_ids
+                    and evidence[i].item_id in explicit_item_ids
+                    and evidence[j].item_id in explicit_item_ids
+                ):
+                    continue
             qb = ontology.resolve_quantity(evidence[j].quantity_key) or normalize_key(evidence[j].quantity_key)
             if qa == qb or (qa in _THICKNESS_KEYS and qb in _THICKNESS_KEYS):
                 pairs.append(assess_pair(evidence[i], evidence[j], ontology))
@@ -1000,12 +1233,36 @@ def _compute_derived(evidence: list[EvidenceRecord], ontology: Ontology) -> list
         by_quantity.setdefault(q_key, []).append(rec)
 
     derived: list[DerivedMetric] = []
-    for recs in by_quantity.values():
-        for op in ("mean", "min", "max", "std", "delta"):
+    for q_key, recs in by_quantity.items():
+        min_m: DerivedMetric | None = None
+        max_m: DerivedMetric | None = None
+        for op in ("mean", "min", "max", "std", "delta", "ratio"):
             try:
-                derived.extend(DerivedCalc.compute(op, recs, ontology))
+                computed = DerivedCalc.compute(op, recs, ontology)
             except ValueError:
                 continue
+            derived.extend(computed)
+            if op == "min" and computed:
+                min_m = computed[0]
+            elif op == "max" and computed:
+                max_m = computed[0]
+        if (
+            min_m is not None
+            and max_m is not None
+            and len(min_m.input_refs) >= 2
+            and min_m.input_refs == max_m.input_refs
+        ):
+            derived.append(
+                DerivedMetric(
+                    op="range",
+                    quantity_key=min_m.quantity_key,
+                    input_refs=min_m.input_refs,
+                    value=max_m.value - min_m.value,
+                    unit=min_m.unit,
+                    skipped_incompatible_refs=min_m.skipped_incompatible_refs,
+                    group_key=None,
+                )
+            )
 
         try:
             grouped = DerivedCalc.compute("group_by", recs, ontology)
@@ -1015,11 +1272,149 @@ def _compute_derived(evidence: list[EvidenceRecord], ontology: Ontology) -> list
             derived.extend(grouped)
 
         for x_key in _X_TREND_CANDIDATES:
-            for op in ("linear_slope", "pearson_r"):
+            for op in ("linear_slope", "pearson_r", "delta", "ratio"):
                 try:
                     derived.extend(DerivedCalc.compute(op, recs, ontology, x_condition=x_key))
                 except ValueError:
                     continue
+            if len(recs) >= 4:
+                for g_key in _X_TREND_CANDIDATES:
+                    if g_key == x_key:
+                        continue
+                    g_levels = {
+                        extract_group_key(r, g_key, ontology)
+                        for r in recs
+                        if extract_group_key(r, g_key, ontology) is not None
+                    }
+                    if len(g_levels) >= 2:
+                        try:
+                            derived.extend(
+                                DerivedCalc.compute("delta", recs, ontology, x_condition=x_key, group_by=g_key)
+                            )
+                        except ValueError:
+                            continue
+
+        if 2 <= len(recs) <= 12:
+            ul_states = {extract_group_key(r, "underlayer", ontology) for r in recs}
+            if len(ul_states) >= 2 and None in ul_states:
+                indexed_ul = list(enumerate(recs))
+                ul_clusters = _cluster_comparable(
+                    indexed_ul,
+                    ontology,
+                    ignore_factors=frozenset({"underlayer"}),
+                )
+                for cluster in ul_clusters:
+                    with_ul = [r for _, r in cluster if extract_group_key(r, "underlayer", ontology) is not None]
+                    bare = [r for _, r in cluster if extract_group_key(r, "underlayer", ontology) is None]
+                    if with_ul and bare:
+                        try:
+                            norm_w = [_normalize_record_value(r, ontology) for r in with_ul]
+                            norm_b = [_normalize_record_value(r, ontology) for r in bare]
+                        except ValueError:
+                            continue
+                        mean_w = sum(v for _, v, _ in norm_w) / len(norm_w)
+                        mean_b = sum(v for _, v, _ in norm_b) / len(norm_b)
+                        refs = tuple(r.ref for r in bare + with_ul)
+                        y_unit = norm_w[0][2]
+                        derived.append(
+                            DerivedMetric(
+                                op="delta",
+                                quantity_key=q_key,
+                                input_refs=refs,
+                                value=mean_w - mean_b,
+                                unit=y_unit,
+                                skipped_incompatible_refs=(),
+                                group_key="underlayer_comparison",
+                            )
+                        )
+                        if mean_b != 0.0:
+                            derived.append(
+                                DerivedMetric(
+                                    op="ratio",
+                                    quantity_key=q_key,
+                                    input_refs=refs,
+                                    value=mean_w / mean_b,
+                                    unit="",
+                                    skipped_incompatible_refs=(),
+                                    group_key="underlayer_comparison",
+                                )
+                            )
+
+        by_item: dict[int, list[EvidenceRecord]] = {}
+        for rec in recs:
+            if rec.source_kind.upper() != "FILE_KV":
+                by_item.setdefault(rec.item_id, []).append(rec)
+        item_mean_recs: list[tuple[int, float, str, tuple[str, ...]]] = []
+        for iid, irecs in sorted(by_item.items()):
+            if len(irecs) >= 2:
+                try:
+                    imeans = DerivedCalc.compute("mean", irecs, ontology)
+                except ValueError:
+                    imeans = []
+                for im in imeans:
+                    derived.append(replace(im, group_key=f"item_{iid}"))
+                    item_mean_recs.append((iid, im.value, im.unit, im.input_refs))
+        if len(item_mean_recs) >= 2 and len(item_mean_recs) <= 6:
+            for a_idx in range(len(item_mean_recs)):
+                ia, va, ua, refsa = item_mean_recs[a_idx]
+                for b_idx in range(a_idx + 1, len(item_mean_recs)):
+                    ib, vb, ub, refsb = item_mean_recs[b_idx]
+                    if ua == ub:
+                        derived.append(
+                            DerivedMetric(
+                                op="delta",
+                                quantity_key=q_key,
+                                input_refs=refsa + refsb,
+                                value=vb - va,
+                                unit=ua,
+                                skipped_incompatible_refs=(),
+                                group_key=f"item_means_{ia}_vs_{ib}",
+                            )
+                        )
+
+        if len(recs) >= 4:
+            active_factors: list[str] = []
+            for ck in _DOE_MARGINAL_FACTORS:
+                lvls = {
+                    extract_group_key(r, ck, ontology)
+                    for r in recs
+                    if extract_group_key(r, ck, ontology) is not None
+                }
+                if 2 <= len(lvls) <= 8:
+                    active_factors.append(ck)
+            if len(active_factors) >= 2:
+                ignore_doe = frozenset(active_factors)
+                for ck in active_factors:
+                    by_lvl: dict[str, list[tuple[int, EvidenceRecord]]] = {}
+                    for idx_r, r in enumerate(recs):
+                        lvl = extract_group_key(r, ck, ontology)
+                        if lvl is not None:
+                            by_lvl.setdefault(lvl, []).append((idx_r, r))
+                    for lvl, lvl_items in sorted(by_lvl.items()):
+                        clusters = _cluster_comparable(lvl_items, ontology, ignore_factors=ignore_doe)
+                        primary = min(clusters, key=lambda c: (-len(c), c[0][0]))
+                        if len(primary) < 2:
+                            continue
+                        try:
+                            norm_vals = [_normalize_record_value(r, ontology) for _, r in primary]
+                        except ValueError:
+                            continue
+                        mean_val = sum(v for _, v, _ in norm_vals) / len(norm_vals)
+                        p_indices = {idx_p for idx_p, _ in primary}
+                        skipped = tuple(
+                            r.ref for idx_s, r in enumerate(recs) if idx_s not in p_indices
+                        )
+                        derived.append(
+                            DerivedMetric(
+                                op="mean",
+                                quantity_key=q_key,
+                                input_refs=tuple(r.ref for _, r in primary),
+                                value=mean_val,
+                                unit=norm_vals[0][2],
+                                skipped_incompatible_refs=skipped,
+                                group_key=f"marginal_{ck}={lvl}",
+                            )
+                        )
 
     return derived
 
@@ -1030,22 +1425,53 @@ def _extract_zotero_fulltext_excerpt(fulltext: str, question: str, max_chars: in
         return ""
     if len(text) <= max_chars:
         return text
-    q_tokens = [t for t in _tokenize_lexical(question) if len(t) >= 3]
-    if q_tokens:
-        low = text.casefold()
-        best_pos = -1
+    q_tokens = sorted(t for t in _tokenize_lexical(question) if len(t) >= 3)
+    low = text.casefold()
+    q_low = question.casefold()
+    phys_markers = (
+        "gpa",
+        "mpa",
+        "nm",
+        "roughness",
+        "stress",
+        "adhesion",
+        "delaminat",
+        "buffer",
+        "sublayer",
+        "reflectivity",
+    )
+    active_markers = [m for m in phys_markers if m in q_low]
+    unit_num_re = re.compile(r"\d+(?:\.\d+)?\s*(?:%|gpa|mpa|nm|å|a)\b", re.IGNORECASE)
+
+    max_start = max(0, len(text) - max_chars)
+    starts = list(range(0, max_start + 1, 250))
+    if max_start not in starts:
+        starts.append(max_start)
+
+    best_score = -1
+    best_start = 0
+    for start in starts:
+        win_raw = text[start : start + max_chars]
+        win_low = low[start : start + max_chars]
+        score = 0
         for tok in q_tokens:
-            pos = low.find(tok)
-            if pos >= 0:
-                best_pos = pos
-                break
-        if best_pos > 150:
-            start = max(0, best_pos - 300)
-            end = min(len(text), start + max_chars)
-            prefix = "..." if start > 0 else ""
-            suffix = "..." if end < len(text) else ""
-            return f"{prefix}{text[start:end].strip()}{suffix}"
-    return text[: max_chars - 3].rstrip() + "..."
+            if tok in win_low:
+                score += min(len(tok), 8)
+        for marker in active_markers:
+            if marker in win_low:
+                score += 3
+        if unit_num_re.search(win_raw):
+            score += 2
+        if score > best_score:
+            best_score = score
+            best_start = start
+
+    if best_score <= 0:
+        return text[: max_chars - 3].rstrip() + "..."
+    end = min(len(text), best_start + max_chars)
+    prefix = "..." if best_start > 0 else ""
+    suffix = "..." if end < len(text) else ""
+    return f"{prefix}{text[best_start:end].strip()}{suffix}"
 
 
 def _fetch_zotero_anchors(
@@ -1083,7 +1509,7 @@ def _fetch_zotero_anchors(
         if abstract:
             anchor["abstract"] = abstract
 
-        if idx < 2 and (wants_lit_detail or not abstract):
+        if idx < 5 and (wants_lit_detail or not abstract):
             notes_fn = getattr(zotero, "notes", None)
             if callable(notes_fn):
                 try:
@@ -1398,9 +1824,116 @@ def _build_item_context_rows(
             if docs:
                 entry["documents"] = docs
 
+        raw_fkv = proj.file_kv.get(iid, [])
+        if raw_fkv:
+            fkv_rows: list[dict[str, Any]] = []
+            for fr in raw_fkv[:30]:
+                if not isinstance(fr, Mapping):
+                    continue
+                fid = _coerce_int(fr.get("file_id"))
+                fref = f"[eln:file/{fid}]" if fid is not None else f"[eln:item/{iid}]"
+                known_refs.add(fref)
+                fkv_entry: dict[str, Any] = {
+                    "ref": fref,
+                    "key": str(fr.get("key") or fr.get("name") or "").strip(),
+                    "value": fr.get("value"),
+                    "units": str(fr.get("units") or fr.get("unit") or "").strip(),
+                }
+                ftitle = str(fr.get("file_title") or "").strip()
+                if ftitle:
+                    fkv_entry["file_title"] = ftitle
+                fkv_rows.append(fkv_entry)
+            if fkv_rows:
+                entry["file_key_values"] = fkv_rows
+
         item_rows.append(entry)
 
     return item_rows, val_desc_by_ref
+
+
+def _map_hypothesis_code(raw_val: Any, labels: Mapping[int, str]) -> str:
+    if raw_val is None or isinstance(raw_val, bool):
+        return ""
+    if isinstance(raw_val, int):
+        return labels.get(raw_val, str(raw_val))
+    txt = str(raw_val).strip()
+    if txt.lstrip("-").isdigit():
+        return labels.get(int(txt), txt)
+    return txt
+
+
+def _summarize_hypotheses_for_payload(
+    projects: list[HarvestedProject],
+    known_refs: set[str],
+) -> list[dict[str, Any]]:
+    summaries: list[dict[str, Any]] = []
+    for proj in projects:
+        for h in proj.hypotheses:
+            hid = _coerce_int(h.get("id") if "id" in h else h.get("hypothesis_id"))
+            if hid is None:
+                continue
+            href = f"[eln:hypothesis/{hid}]"
+            known_refs.add(href)
+            entry: dict[str, Any] = {
+                "ref": href,
+                "title": str(h.get("title") or "").strip(),
+                "statement": str(h.get("statement") or "").strip(),
+            }
+            pid = _coerce_int(h.get("parent_id"))
+            if pid is not None and pid > 0:
+                pref = f"[eln:hypothesis/{pid}]"
+                known_refs.add(pref)
+                entry["parent_ref"] = pref
+            change_txt = str(h.get("change_text") or "").strip()
+            if change_txt:
+                entry["change_text"] = change_txt
+            status_lbl = _map_hypothesis_code(h.get("status"), _HYP_STATUS_LABELS)
+            if status_lbl:
+                entry["status"] = status_lbl
+            outcome_lbl = _map_hypothesis_code(h.get("outcome"), _HYP_OUTCOME_LABELS)
+            if outcome_lbl:
+                entry["outcome"] = outcome_lbl
+            conclusion = str(h.get("conclusion") or "").strip()
+            if conclusion:
+                entry["conclusion"] = conclusion
+
+            item_refs: list[str] = []
+            for iid in sorted(_extract_hypothesis_item_ids(h)):
+                iref = f"[eln:item/{iid}]"
+                known_refs.add(iref)
+                item_refs.append(iref)
+            if item_refs:
+                entry["item_refs"] = item_refs
+
+            ev_rows: list[dict[str, Any]] = []
+            raw_ev = h.get("evidence")
+            if isinstance(raw_ev, list):
+                for ev in raw_ev:
+                    if not isinstance(ev, Mapping):
+                        continue
+                    ev_item: dict[str, Any] = {}
+                    eiid = _coerce_int(ev.get("item_id"))
+                    if eiid is not None and eiid > 0:
+                        iref = f"[eln:item/{eiid}]"
+                        known_refs.add(iref)
+                        ev_item["item_ref"] = iref
+                    evid = _coerce_int(ev.get("value_id"))
+                    if evid is not None and evid > 0:
+                        vref = f"[eln:value/{evid}]"
+                        known_refs.add(vref)
+                        ev_item["value_ref"] = vref
+                    snap = ev.get("value_snapshot") if "value_snapshot" in ev else ev.get("snapshot")
+                    if snap is not None:
+                        ev_item["value_snapshot"] = snap
+                    note = str(ev.get("note") or "").strip()
+                    if note:
+                        ev_item["note"] = note
+                    if ev_item:
+                        ev_rows.append(ev_item)
+            if ev_rows:
+                entry["evidence"] = ev_rows
+            summaries.append(entry)
+    return summaries
 
 
 def _compute_requested_subset_derived(
@@ -1420,7 +1953,8 @@ def _compute_requested_subset_derived(
     explicit_ids = _extract_explicit_item_ids(question, items_by_id)
     excluded_ids = _extract_excluded_item_ids(question, items_by_id)
     included_ids = explicit_ids - excluded_ids
-    if len(included_ids) < 2 or not excluded_ids:
+    wants_pool = len(explicit_ids) >= 3 and bool(_EXPLICIT_POOL_WORDS_RE.search(question))
+    if len(included_ids) < 2 or (not excluded_ids and not wants_pool):
         return []
 
     by_quantity: dict[str, list[EvidenceRecord]] = {}
@@ -1436,7 +1970,8 @@ def _compute_requested_subset_derived(
             continue
         min_metric: DerivedMetric | None = None
         max_metric: DerivedMetric | None = None
-        for op in ("mean", "min", "max", "std", "delta"):
+        mean_metric: DerivedMetric | None = None
+        for op in ("mean", "min", "max", "std", "delta", "ratio"):
             try:
                 computed = DerivedCalc.compute(op, recs, ontology)
             except ValueError:
@@ -1448,6 +1983,8 @@ def _compute_requested_subset_derived(
                     min_metric = tagged
                 elif op == "max":
                     max_metric = tagged
+                elif op == "mean":
+                    mean_metric = tagged
         if min_metric is not None and max_metric is not None and min_metric.input_refs == max_metric.input_refs:
             extras.append(
                 DerivedMetric(
@@ -1460,6 +1997,47 @@ def _compute_requested_subset_derived(
                     group_key="requested_subset",
                 )
             )
+        if mean_metric is not None and len(mean_metric.input_refs) >= 2:
+            extras.append(
+                DerivedMetric(
+                    op="sum",
+                    quantity_key=mean_metric.quantity_key,
+                    input_refs=mean_metric.input_refs,
+                    value=mean_metric.value * len(mean_metric.input_refs),
+                    unit=mean_metric.unit,
+                    skipped_incompatible_refs=mean_metric.skipped_incompatible_refs,
+                    group_key="requested_subset",
+                )
+            )
+
+        if len(included_ids) >= 3 and wants_pool:
+            base_n = len(mean_metric.input_refs) if mean_metric is not None else 1
+            indexed = list(enumerate(recs))
+            for x_key in _X_TREND_CANDIDATES:
+                clusters = _cluster_comparable(indexed, ontology, ignore_factors=frozenset({x_key}))
+                primary = min(clusters, key=lambda c: (-len(c), c[0][0]))
+                if len(primary) > base_n and len(primary) >= 3:
+                    try:
+                        norm_vals = [_normalize_record_value(r, ontology) for _, r in primary]
+                    except ValueError:
+                        continue
+                    ys = [v for _, v, _ in norm_vals]
+                    q_k = norm_vals[0][0]
+                    y_u = norm_vals[0][2]
+                    refs = tuple(r.ref for _, r in primary)
+                    p_idx = {idx_p for idx_p, _ in primary}
+                    skipped = tuple(r.ref for idx_s, r in indexed if idx_s not in p_idx)
+                    gk = f"sweep_over_{x_key}"
+                    extras.extend(
+                        [
+                            DerivedMetric("mean", q_k, refs, sum(ys) / len(ys), y_u, skipped, gk),
+                            DerivedMetric("min", q_k, refs, min(ys), y_u, skipped, gk),
+                            DerivedMetric("max", q_k, refs, max(ys), y_u, skipped, gk),
+                            DerivedMetric("range", q_k, refs, max(ys) - min(ys), y_u, skipped, gk),
+                            DerivedMetric("sum", q_k, refs, sum(ys), y_u, skipped, gk),
+                        ]
+                    )
+                    break
     return extras
 
 
@@ -1469,6 +2047,9 @@ def _collect_prose_numbers(
     projects: list[HarvestedProject],
     zotero_anchors: list[dict[str, Any]],
     series_numbers: list[float],
+    *,
+    hypotheses: list[dict[str, Any]] | None = None,
+    known_refs: set[str] | None = None,
 ) -> list[float]:
     nums: list[float] = list(series_numbers)
 
@@ -1492,6 +2073,18 @@ def _collect_prose_numbers(
                     nums.append(abs(f))
 
     _scan_text(question)
+    if known_refs:
+        for ref in known_refs:
+            m = _REF_ID_RE.search(ref)
+            if m:
+                nums.append(float(int(m.group(1))))
+    for h in hypotheses or ():
+        for key in ("title", "statement", "change_text", "conclusion"):
+            _scan_text(h.get(key))
+        for ev in h.get("evidence") or ():
+            if isinstance(ev, Mapping):
+                _scan_text(ev.get("value_snapshot"))
+                _scan_text(ev.get("note"))
     for row in item_rows:
         for key in ("title", "description", "properties", "notes"):
             _scan_text(row.get(key))
@@ -1506,6 +2099,9 @@ def _collect_prose_numbers(
             if isinstance(doc, Mapping):
                 _scan_text(doc.get("filename"))
                 _scan_text(doc.get("content"))
+        for fk in row.get("file_key_values") or ():
+            if isinstance(fk, Mapping):
+                _scan_text(fk.get("value"))
 
     for proj in projects:
         nums.append(float(proj.project_id))
@@ -1535,6 +2131,26 @@ def _collect_prose_numbers(
     return nums
 
 
+def _extract_question_numbers(question: str) -> list[float]:
+    nums: list[float] = []
+    q_norm = question.replace("\u2212", "-")
+    has_ang = bool(re.search(r"(?:Å|\u212b|\bangstroms?\b|\b\d+(?:\.\d+)?\s*A\b)", question))
+    has_nm = bool(re.search(r"\bnm\b|\bnanomet(?:er|re)s?\b", question, re.IGNORECASE))
+    for m in _PLAIN_NUM_RE.finditer(q_norm):
+        try:
+            f = float(m.group(0))
+        except ValueError:
+            continue
+        if not math.isfinite(f):
+            continue
+        nums.append(f)
+        if has_ang:
+            nums.append(f / 10.0)
+        if has_nm:
+            nums.append(f * 10.0)
+    return nums
+
+
 def _build_synthesis_payload(
     question: str,
     evidence: list[EvidenceRecord],
@@ -1547,6 +2163,7 @@ def _build_synthesis_payload(
     series: list[dict[str, Any]] | None = None,
     items: list[dict[str, Any]] | None = None,
     val_desc_by_ref: dict[str, str] | None = None,
+    hypotheses: list[dict[str, Any]] | None = None,
 ) -> str:
     ev_rows: list[dict[str, Any]] = []
     desc_map = val_desc_by_ref or {}
@@ -1571,6 +2188,12 @@ def _build_synthesis_payload(
             row["value_description"] = vdesc
         resolved = ontology.resolve_quantity(rec.quantity_key)
         if resolved is not None:
+            if _is_xray_mirror_quantity(resolved, ontology) and not (rec.substrate or "").strip():
+                row["effective_substrate"] = "glass"
+                row["domain_note"] = (
+                    "Omitted XRR/XRF mirror deposition-log substrate defaults to float glass witness convention; "
+                    "simulation design-header placeholders do not override an omitted log substrate."
+                )
             try:
                 nv, nu = ontology.normalize_value(resolved, rec.value, rec.unit)
                 row["normalized_value"] = nv
@@ -1611,6 +2234,7 @@ def _build_synthesis_payload(
             for m in derived
         ],
         "series": series or [],
+        "hypotheses": hypotheses or [],
         "literature": zotero_anchors,
     }
     return json.dumps(payload, ensure_ascii=False)
@@ -1663,6 +2287,12 @@ def run_interactive_v2(
         if iid is not None
     }
     explicit_item_ids = _extract_explicit_item_ids(question, all_items_by_id)
+    parent_by_item: dict[int, int] = {}
+    for iid, item in all_items_by_id.items():
+        p_raw = item.get("parent_id") if "parent_id" in item else item.get("parent_item_id")
+        pid = _coerce_int(p_raw)
+        if pid is not None and pid > 0:
+            parent_by_item[iid] = pid
 
     evidence, known_refs, _, stage2_usage = _harvest_evidence_and_context(
         projects,
@@ -1672,25 +2302,57 @@ def run_interactive_v2(
         seed=seed,
     )
     zotero_anchors = _fetch_zotero_anchors(question, zotero, known_refs)
-    pairs = _compute_pairs(evidence, ontology)
+    pairs = _compute_pairs(
+        evidence,
+        ontology,
+        parent_by_item=parent_by_item,
+        explicit_item_ids=explicit_item_ids,
+    )
     derived = _compute_derived(evidence, ontology)
     derived.extend(_compute_requested_subset_derived(question, projects, evidence, ontology))
     selected_item_ids = set(all_items_by_id)
     series_summary = _summarize_series_for_payload(projects, selected_item_ids)
     series_numbers = _extract_series_numbers(series_summary)
+    hypotheses_summary = _summarize_hypotheses_for_payload(projects, known_refs)
     item_rows, val_desc_by_ref = _build_item_context_rows(
         projects,
         gateway,
         known_refs,
         preferred_item_ids=explicit_item_ids,
     )
+    value_to_item: dict[int, int] = {}
+    file_to_item: dict[int, int] = {}
+    for proj in projects:
+        for iid, vals in proj.values_by_item.items():
+            for v in vals:
+                vid = _coerce_int(v.get("id") if "id" in v else v.get("value_id"))
+                if vid is not None:
+                    value_to_item.setdefault(vid, iid)
+        for iid, frows in proj.file_kv.items():
+            for fr in frows:
+                fid = _coerce_int(fr.get("file_id"))
+                if fid is not None:
+                    file_to_item.setdefault(fid, iid)
+        for item in proj.items:
+            iid = _item_id_of(item)
+            if iid is None:
+                continue
+            for fmeta in item.get("files") or ():
+                if isinstance(fmeta, Mapping):
+                    fid = _coerce_int(fmeta.get("id") if "id" in fmeta else fmeta.get("file_id"))
+                    if fid is not None:
+                        file_to_item.setdefault(fid, iid)
+
     extra_allowed_numbers = _collect_prose_numbers(
         question,
         item_rows,
         projects,
         zotero_anchors,
         series_numbers,
+        hypotheses=hypotheses_summary,
+        known_refs=known_refs,
     )
+    question_numbers = _extract_question_numbers(question)
 
     system_prompt = _load_prompt_template()
     base_prompt = _build_synthesis_payload(
@@ -1705,6 +2367,7 @@ def run_interactive_v2(
         series=series_summary,
         items=item_rows,
         val_desc_by_ref=val_desc_by_ref,
+        hypotheses=hypotheses_summary,
     )
 
     usage: list[UsageRow] = list(stage2_usage)
@@ -1727,6 +2390,7 @@ def run_interactive_v2(
         student_blind=student_blind,
         ontology=ontology,
         extra_allowed_numbers=extra_allowed_numbers,
+        question_numbers=question_numbers,
     )
     retry_count = 0
 
@@ -1748,6 +2412,9 @@ def run_interactive_v2(
             guard_report=guard_report,
             retry_count=retry_count,
             usage=usage,
+            known_refs=set(known_refs),
+            value_to_item=value_to_item,
+            file_to_item=file_to_item,
         )
 
     if not guard_report.ok:
@@ -1771,6 +2438,7 @@ def run_interactive_v2(
             student_blind=student_blind,
             ontology=ontology,
             extra_allowed_numbers=extra_allowed_numbers,
+            question_numbers=question_numbers,
         )
 
     if not guard_report.ok or not direct_answer.strip():
@@ -1800,6 +2468,7 @@ def run_interactive_v2(
         student_blind=student_blind,
         ontology=ontology,
         extra_allowed_numbers=extra_allowed_numbers,
+        question_numbers=question_numbers,
     )
 
     return InteractiveV2Result(
@@ -1814,4 +2483,7 @@ def run_interactive_v2(
         guard_report=guard_report,
         retry_count=retry_count,
         usage=usage,
+        known_refs=set(known_refs),
+        value_to_item=value_to_item,
+        file_to_item=file_to_item,
     )

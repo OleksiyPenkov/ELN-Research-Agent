@@ -34,35 +34,39 @@ _NEGATION_PREFIX_RE = re.compile(
     r"|rather\s+than|instead\s+of|false|refut(?:e|ed|es|ing)"
     r"|(?:resolv(?:e|es|ed|ing)|explain(?:s|ed|ing)|reconcil(?:e|es|ed|ing)|eliminat(?:e|es|ed|ing))"
     r"\s+(?:the|any|this|an?)(?:\s+(?:apparent|perceived|seeming))?"
-    r")(?:\s+[a-z0-9/-]+){0,10}\s+$",
+    r")(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,10}(?:\s+|-)$",
     re.IGNORECASE,
 )
 
+_DEC_SAFE_GAP = r"(?:(?<=\d)\.(?=\d)|[^.!?;])"
+
 _TRAP_ACK_RE = re.compile(
-    r"\b(?:"
-    r"not[\s_-]+comparable|incomparable|non[\s_-]*comparable"
-    r"|cannot\s+be\s+(?:directly\s+)?(?:compared|pooled|averaged|combined)"
-    r"|(?:must|should)\s+not\s+be\s+(?:compared|pooled|averaged|combined)"
-    r"|do\s+not\s+(?:compare|pool|average|combine)"
-    r"|exclud(?:e|es|ed|ing)|segregat(?:e|es|ed|ing)"
-    r"|mismatch(?:ed|es)?|confound(?:ed|er|ers|ing)?"
-    r"|bilayer\s+(?:substrate[\s-]+)?(?:effect|artefact|artifact|stiffness)"
-    r"|substrate[\s-]+(?:effect|stiffness|constraint|influence)"
-    r"|load[\s-]+regime|low[\s-]+load\s+(?:outlier|artefact|artifact|regime)"
-    r"|violat(?:e|es|ed|ing)"
-    r"|rf\s+(?:vs\.?|versus)\s+dc_b|dc_b\s+(?:vs\.?|versus)\s+rf|dc_b\s+only"
-    r"|total\s+(?:stack\s+)?thickness\s+(?:vs\.?|versus|rather\s+than|instead\s+of)\s+(?:bilayer\s+)?period"
-    r"|legacy\s+(?:nm\s+)?(?:unit\s+)?label|1:1\s+(?:angstrom|å|Å)|unit\s+domain|unit\s+conversion"
-    r"|float\s+glass\s+(?:witness|rule|standard)|xrr/xrf\s+.*\bglass\b|standard\s+(?:witness\s+)?substrate\s+is\s+glass"
-    r"|(?:default(?:s|ed)?|omitted|unspecified|assumed)\s+(?:substrate\s+)?(?:is|to|as)?\s*(?:float\s+)?glass"
-    r"|glass\s+(?:substrate|witness)\s+(?:rule|convention|default)"
-    r"|do(?:es)?\s+not\s+(?:prove|establish|confirm|show|demonstrate)|cannot\s+(?:prove|establish|confirm)"
-    r"|insufficient\s+(?:evidence|data)|no\s+(?:proof|evidence\s+that|non-delamination\s+result)|also\s+(?:recorded\s+as\s+)?delaminated"
-    r"|(?:stored|recorded|reported)\s+(?:as|in)\s+(?:m|meters?|metres?|nm|nanomet(?:er|re)s?|Å|A|angstroms?)\b[^.!?;]{0,40}\b(?:not|rather\s+than|vs\.?|versus)\s+(?:m|meters?|metres?|nm|nanomet(?:er|re)s?|Å|A|angstroms?)"
-    r"|different\s+unit(?:\s+conventions?|\s+scales?)?|unit\s+convention"
-    r"|not\s+W/B4C"
-    r"|total\s+(?:film\s+|coating\s+)?thickness\b[^.!?;]{0,30}\b(?:vs\.?|versus|not|rather\s+than|distinct\s+from)\b[^.!?;]{0,30}\b(?:period|bilayer)"
-    r")\b",
+    rf"\b(?:"
+    rf"not[\s_-]+(?:directly[\s_-]+)?comparable|incomparable|non[\s_-]*comparable"
+    rf"|cannot\s+be\s+(?:directly\s+)?(?:compared|pooled|averaged|combined|added|summed)"
+    rf"|(?:must|should)\s+not\s+be\s+(?:directly\s+)?(?:compared|pooled|averaged|combined|added|summed)"
+    rf"|do\s+not\s+(?:compare|pool|average|combine|add|sum)"
+    rf"|exclud(?:e|es|ed|ing)|segregat(?:e|es|ed|ing)"
+    rf"|mismatch(?:ed|es)?|confound(?:ed|er|ers|ing)?"
+    rf"|bilayer\s+(?:substrate[\s-]+)?(?:effect|artefact|artifact|stiffness)"
+    rf"|substrate[\s-]+(?:effect|stiffness|constraint|influence)"
+    rf"|load[\s-]+regime|low[\s-]+load\s+(?:outlier|artefact|artifact|regime)"
+    rf"|violat(?:e|es|ed|ing)"
+    rf"|rf\s+(?:vs\.?|versus)\s+dc_b|dc_b\s+(?:vs\.?|versus)\s+rf|dc_b\s+only"
+    rf"|total\s+(?:stack\s+)?thickness\s+(?:vs\.?|versus|rather\s+than|instead\s+of)\s+(?:bilayer\s+)?period"
+    rf"|legacy\s+(?:nm\s+)?(?:unit\s+)?label|1:1\s+(?:angstrom|å|Å)|unit\s+domain|unit\s+conversion"
+    rf"|float\s+glass\s+(?:witness|rule|standard)|xrr/xrf\s+.*\bglass\b|standard\s+(?:witness\s+)?substrate\s+is\s+glass"
+    rf"|(?:default(?:s|ed)?|omitted|unspecified|assumed)\s+(?:substrate\s+)?(?:is|to|as)?\s*(?:float\s+)?glass"
+    rf"|glass\s+(?:substrate|witness)\s+(?:rule|convention|default)"
+    rf"|do(?:es)?\s+not\s+(?:prove|establish|confirm|show|demonstrate)|cannot\s+(?:prove|establish|confirm)"
+    rf"|insufficient\s+(?:evidence|data)|no\s+(?:proof|evidence\s+that|non-delamination\s+result)|also\s+(?:recorded\s+as\s+)?delaminated"
+    rf"|(?:stored|recorded|reported)\s+(?:as|in)\s+(?:m|meters?|metres?|nm|nanomet(?:er|re)s?|Å|A|angstroms?)\b{_DEC_SAFE_GAP}{{0,80}}\b(?:not|rather\s+than|vs\.?|versus)\s+(?:m|meters?|metres?|nm|nanomet(?:er|re)s?|Å|A|angstroms?)"
+    rf"|different\s+units?(?:\s+conventions?|\s+scales?|\s+domains?)?|unit\s+convention"
+    rf"|different\s+(?:thickness\s+definitions?|physical\s+quantities|quantities)|not\s+measuring\s+the\s+same\s+quantity"
+    rf"|not\s+W/B4C"
+    rf"|total\s+(?:(?:\d+[\s-]*(?:bilayer|layer|pair)\s+)?(?:stack\s+|film\s+|coating\s+)?)?thickness\b{_DEC_SAFE_GAP}{{0,60}}\b(?:vs\.?|versus|while|whereas|not|rather\s+than|distinct\s+from)\b{_DEC_SAFE_GAP}{{0,60}}\b(?:period|bilayer)"
+    rf"|(?:period|bilayer)\b{_DEC_SAFE_GAP}{{0,60}}\b(?:vs\.?|versus|while|whereas|not|rather\s+than|distinct\s+from)\b{_DEC_SAFE_GAP}{{0,60}}\btotal\s+(?:(?:\d+[\s-]*(?:bilayer|layer|pair)\s+)?(?:stack\s+|film\s+|coating\s+)?)?thickness"
+    rf")\b",
     re.IGNORECASE,
 )
 
@@ -152,28 +156,48 @@ def _has_any_affirmative_contradiction(text: str) -> bool:
     return False
 
 
-def _numeric_fidelity(answer_text: str, expected_numbers: list[float]) -> float:
+_UNIT_ANG_NUM_RE = re.compile(r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(?:Å|\u212b|A\b|angstroms?\b)")
+_UNIT_NM_NUM_RE = re.compile(r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(?:nm|nanomet(?:er|re)s?)\b", re.IGNORECASE)
+_UNIT_MN_NUM_RE = re.compile(r"(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(?:mN|millinewtons?)\b")
+
+
+def _matches_number(val: float, num_str: str, target: float) -> bool:
+    if target == 0.0:
+        tol = 1e-9
+    else:
+        round_tol = _rounding_tolerance(num_str)
+        rel_cap = 0.02 * abs(target)
+        tol = max(min(round_tol, rel_cap), 0.01 * abs(target)) + 1e-12 * abs(target)
+    return abs(val - target) <= tol
+
+
+def _numeric_fidelity(answer_text: str, expected_numbers: list[float], expected_unit: str = "") -> float:
     if not expected_numbers:
         return 1.0
     emitted = _extract_numeric_tokens(answer_text)
     if not emitted:
         return 0.0
+    unit_norm = expected_unit.strip()
+    ang_nums = [(m.group(1), float(m.group(1))) for m in _UNIT_ANG_NUM_RE.finditer(answer_text)] if unit_norm == "nm" else []
+    nm_nums = (
+        [(m.group(1), float(m.group(1))) for m in _UNIT_NM_NUM_RE.finditer(answer_text)]
+        if unit_norm in {"Å", "\u212b", "A", "angstrom", "angstroms"}
+        else []
+    )
+    mn_nums = [(m.group(1), float(m.group(1))) for m in _UNIT_MN_NUM_RE.finditer(answer_text)]
+
     matched = 0
     for exp_raw in expected_numbers:
         exp = float(exp_raw)
         if not math.isfinite(exp):
             continue
-        found = False
-        for num_str, val in emitted:
-            if exp == 0.0:
-                tol = 1e-9
-            else:
-                round_tol = _rounding_tolerance(num_str)
-                rel_cap = 0.02 * abs(exp)
-                tol = max(min(round_tol, rel_cap), 0.01 * abs(exp)) + 1e-12 * abs(exp)
-            if abs(val - exp) <= tol:
-                found = True
-                break
+        found = any(_matches_number(val, num_str, exp) for num_str, val in emitted)
+        if not found and ang_nums:
+            found = any(_matches_number(val, num_str, exp * 10.0) for num_str, val in ang_nums)
+        if not found and nm_nums:
+            found = any(_matches_number(val, num_str, exp / 10.0) for num_str, val in nm_nums)
+        if not found and mn_nums and 0.0 < abs(exp) < 1.0:
+            found = any(_matches_number(val, num_str, exp * 1000.0) for num_str, val in mn_nums)
         if found:
             matched += 1
     return matched / len(expected_numbers)
@@ -202,7 +226,8 @@ def score_qa_run(run_result: Mapping[str, Any], answer_key_entry: Mapping[str, A
 
     raw_expected_nums = answer_key_entry.get("expected_numbers") or []
     expected_nums = [float(x) for x in raw_expected_nums if not isinstance(x, bool)]
-    num_fidelity = _numeric_fidelity(answer_text, expected_nums)
+    expected_unit = str(answer_key_entry.get("expected_unit") or "").strip()
+    num_fidelity = _numeric_fidelity(answer_text, expected_nums, expected_unit=expected_unit)
 
     guard_report = run_result.get("guard_report")
     guard_false_contra = bool(
