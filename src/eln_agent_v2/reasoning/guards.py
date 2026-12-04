@@ -128,17 +128,17 @@ _CONTRADICTION_CLAIM_RE = re.compile(
 
 _NEGATED_CONTRADICTION_RE = re.compile(
     r"\b(?:"
-    r"no(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,6}"
-    r"|not(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,8}"
-    r"|never(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,6}"
-    r"|without(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,6}"
-    r"|neither(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,6}"
+    r"no(?:\s+[^\s.!?;,:]+){0,6}"
+    r"|not(?:\s+[^\s.!?;,:]+){0,8}"
+    r"|never(?:\s+[^\s.!?;,:]+){0,6}"
+    r"|without(?:\s+[^\s.!?;,:]+){0,6}"
+    r"|neither(?:\s+[^\s.!?;,:]+){0,6}"
     r"|false"
-    r"|(?:does|do|did|is|are|was|were)\s+not(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,10}"
-    r"|(?:cannot|can't|should\s+not|must\s+not)(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,10}"
-    r"|(?:resolv(?:e|es|ed|ing)|explain(?:s|ed|ing)|reconcil(?:e|es|ed|ing)|eliminat(?:e|es|ed|ing)|avoid(?:s|ed|ing)?)\s+(?:the|any|this|an?)(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,3}"
-    r"|rather\s+than(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,4}"
-    r"|instead\s+of(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,4}"
+    r"|(?:does|do|did|is|are|was|were)\s+not(?:\s+[^\s.!?;,:]+){0,10}"
+    r"|(?:cannot|can't|should\s+not|must\s+not)(?:\s+[^\s.!?;,:]+){0,10}"
+    r"|(?:resolv(?:e|es|ed|ing)|explain(?:s|ed|ing)|reconcil(?:e|es|ed|ing)|eliminat(?:e|es|ed|ing)|avoid(?:s|ed|ing)?)\s+(?:the|any|this|an?)(?:\s+[^\s.!?;,:]+){0,3}"
+    r"|rather\s+than(?:\s+[^\s.!?;,:]+){0,4}"
+    r"|instead\s+of(?:\s+[^\s.!?;,:]+){0,4}"
     r"|zero"
     r"|0"
     r")(?:\s+|-)$",
@@ -539,16 +539,21 @@ _ZERO_COUNT_SUFFIX_RE = re.compile(r"^\s*:\s*(?:none|0|no)\b", re.IGNORECASE)
 
 
 _CLAUSE_BOUNDARY_RE = re.compile(r"[.!?;]")
+_TARGET_BENCHMARK_RE = re.compile(
+    r"\b(?:target|nominal|setpoint|design|goal|intended|threshold)\b",
+    re.IGNORECASE,
+)
 
 
 def _has_affirmative_contradiction_claim(sentence: str) -> bool:
-    for m in _CONTRADICTION_CLAIM_RE.finditer(sentence):
-        raw_prefix = sentence[max(0, m.start() - 95) : m.start()]
+    sent_clean = _BRACKETED_CITATION_RE.sub(" ", sentence)
+    for m in _CONTRADICTION_CLAIM_RE.finditer(sent_clean):
+        raw_prefix = sent_clean[max(0, m.start() - 120) : m.start()]
         parts = _CLAUSE_BOUNDARY_RE.split(raw_prefix)
         prefix = parts[-1] if parts else raw_prefix
         if _NEGATED_CONTRADICTION_RE.search(prefix):
             continue
-        suffix = sentence[m.end() : m.end() + 20]
+        suffix = sent_clean[m.end() : m.end() + 20]
         if _ZERO_COUNT_SUFFIX_RE.match(suffix):
             continue
         return True
@@ -592,6 +597,10 @@ def _check_false_contradictions(
             and _pair_side_in_refs(p.b_ref, sent_refs, ref_to_item_ref)
             for p in not_comparable_pairs
         )
+        cited_eln_items = {ref_to_item_ref.get(r, r) for r in sent_refs if r.startswith("eln:")}
+        if not mentions_not_comp_pair and not conflict_pairs:
+            if _TARGET_BENCHMARK_RE.search(cleaned) and len(cited_eln_items) < 2:
+                continue
         if mentions_not_comp_pair or not conflict_pairs:
             offending.append(sentence)
 

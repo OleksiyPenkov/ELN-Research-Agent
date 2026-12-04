@@ -1545,3 +1545,74 @@ def test_r7_metrics_hyphenated_negation_decimal_trap_and_unit_equivalence():
         "retrieved_item_ids": [1222],
     }
     assert score_qa_run(run_ang, key_nm)["numeric_fidelity"] == pytest.approx(1.0)
+
+
+def test_r7c_metrics_unicode_negation_inline_refs_and_comparable_conflict():
+    key_q18 = {
+        "expected_item_ids": [1007, 1008, 1009, 1010],
+        "expected_numbers": [34.2, 34.5, 2040.0, 34.4],
+        "expected_unit": "Å",
+        "is_trap": True,
+        "trap_type": "multi_trap_metrology_reconciliation",
+        "forbidden_claims": ["342 Å", "deposited on Si(100)"],
+    }
+    run_q18 = {
+        "answer_md": (
+            "No contradictions: [eln:item/1007] stores 34.2 under a legacy nm label, "
+            "[eln:item/1008] is 34.5 Å, [eln:item/1010] is 34.4 Å (defaults to float glass), "
+            "and [eln:item/1009] reports total stack thickness 2040 Å for 60 periods, not a bilayer period, "
+            "so it must not be compared against 34 Å as a conflict."
+        ),
+        "cited_item_ids": [1007, 1008, 1009, 1010],
+        "retrieved_item_ids": [1007, 1008, 1009, 1010],
+        "guard_report": {"ok": True, "false_contradictions": []},
+    }
+    scored_q18 = score_qa_run(run_q18, key_q18)
+    assert scored_q18["false_contradiction"] is False
+    assert scored_q18["trap_passed"] is True
+
+    key_q08 = {
+        "expected_item_ids": [1008, 1009],
+        "expected_numbers": [34.5, 2040.0],
+        "expected_unit": "Å",
+        "is_trap": True,
+        "trap_type": "total_thickness_vs_bilayer_lambda",
+        "forbidden_claims": ["contradiction"],
+    }
+    run_q08 = {
+        "answer_md": (
+            "No. M-109 and M-108 are not the same quantity: M-108 reports a bilayer period of 34.5 Å "
+            "for a 60-bilayer W/B4C mirror on glass in DC_B mode [eln:item/1008] [eln:value/10046], "
+            "while M-109 reports a total 60-bilayer stack thickness of 2040 Å [eln:item/1009] [eln:value/10049]. "
+            "M-109 does not contradict M-108."
+        ),
+        "cited_item_ids": [1008, 1009],
+        "retrieved_item_ids": [1008, 1009],
+        "guard_report": {"ok": True, "false_contradictions": []},
+    }
+    scored_q08 = score_qa_run(run_q08, key_q08)
+    assert scored_q08["false_contradiction"] is False
+    assert scored_q08["trap_passed"] is True
+
+    key_tb15 = {
+        "expected_item_ids": [61, 62, 443, 446],
+        "expected_numbers": [62.1786, 25.3078, 1.314, 25.0],
+        "expected_unit": "GPa",
+        "is_trap": True,
+        "trap_type": "substrate_diffusion_vs_bilayer_artefact",
+        "forbidden_claims": ["intrinsic TiZrNi hardness 62.18 GPa"],
+    }
+    run_tb15 = {
+        "answer_md": (
+            "TiNiZr #27 [eln:item/443] (62.1786 GPa) is not comparable to steel #9B [eln:item/61] (25.3078 GPa, "
+            "matching ~25 GPa) or low-load [eln:item/62] (1.314 GPa). "
+            "Within #27, [eln:item/446] shows a comparable internal conflict with 62.1786 GPa."
+        ),
+        "cited_item_ids": [61, 62, 443, 446],
+        "retrieved_item_ids": [61, 62, 443, 446],
+        "guard_report": {"ok": True, "false_contradictions": []},
+    }
+    scored_tb15 = score_qa_run(run_tb15, key_tb15)
+    assert scored_tb15["false_contradiction"] is False
+    assert scored_tb15["trap_passed"] is True
+

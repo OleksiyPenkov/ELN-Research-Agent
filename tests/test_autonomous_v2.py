@@ -1071,3 +1071,89 @@ def test_series_row_planned_state_and_zero_item_id_detected_as_missing_gap():
     assert any(r.get("slot_id") == 2 and r.get("state") == "Planned" for r in series_summary["missing_rows"])
 
 
+def test_r7c_discovery_v2_target_prompt_run_codes_descriptions_clusters_and_approx_bands():
+    ontology = load_ontology()
+    proj = HarvestedProject(
+        project_id=31,
+        project_title="Ru/C Soft X-Ray Mirror Study",
+        items=[
+            {
+                "id": 1223,
+                "project_id": 31,
+                "title": "ARM-A-RuC-260908A",
+                "description": "Ru-terminated [C 53.7725 Å/Ru 14.7275 Å]x30 on glass in DC_B mode.",
+                "material": "Ru/C",
+                "tags": ["material:Ru/C"],
+            },
+            {
+                "id": 1225,
+                "project_id": 31,
+                "title": "ARM-A-RuC-260908A 3D profile",
+                "description": "Total thickness measurements on glass in DC_B mode.",
+                "material": "Ru/C",
+                "tags": ["material:Ru/C"],
+            },
+            {
+                "id": 1221,
+                "project_id": 31,
+                "title": "ARM-A-RuC-260907A",
+                "description": "Pulsed_DC abort on glass, unit_domain nm.",
+                "material": "Ru/C",
+                "tags": ["material:Ru/C"],
+            },
+        ],
+        values_by_item={
+            1223: [
+                {"id": 624, "item_id": 1223, "value_type": "multilayer_period", "rec_type": "EXP_CONDITION", "value": 68.5, "units": "Å"},
+            ],
+            1225: [
+                {"id": 638, "item_id": 1225, "value_type": "thickness", "rec_type": "TEST_RESULT", "value": 245.0, "units": "nm"},
+                {"id": 639, "item_id": 1225, "value_type": "thickness", "rec_type": "TEST_RESULT", "value": 236.5, "units": "nm"},
+            ],
+            1221: [
+                {"id": 610, "item_id": 1221, "value_type": "multilayer_period", "rec_type": "EXP_CONDITION", "value": 6.85e-09, "units": "m"},
+            ],
+        },
+        series=[],
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="r7c-disc",
+    )
+    gateway = _FakeElnGateway(proj)
+    llm = ScriptedLLM(
+        [
+            {
+                "proposals": [
+                    {
+                        "statement": (
+                            "For ARM-A-RuC-260908A ([eln:item/1223]), the mean 240.75 nm thickness "
+                            "and 53.7725 Å C / 14.7275 Å Ru split are inconsistent with the 68.5 Å target (~68 Å), "
+                            "requiring C-layer rate tuning rather than ~240 nm pooling."
+                        ),
+                        "mechanism": "Adjusting C time brings the ~6.85 nm period onto target without altering Ru 14.7275 Å.",
+                        "supporting_eln_ids": ["[eln:item/1223]", "[eln:item/1225]", "[eln:item/1221]"],
+                        "literature_anchors": [],
+                        "confounders_and_controls": [
+                            "Hold sputter_mode (DC_B vs pulsed_DC) and unit_domain fixed; do not pool [eln:item/1221] ([eln:value/610]) with [eln:item/1223] ([eln:value/624])."
+                        ],
+                        "predicted_direction_or_range": "Next run moves period from ~70 Å toward 68.5 Å at ~225 nm total thickness.",
+                        "falsification_criterion": "Refuted if period remains > 70 Å after C-time reduction.",
+                    }
+                ]
+            }
+        ]
+    )
+    res = run_discovery_v2(
+        project_id=31,
+        llm=llm,
+        gateway=gateway,
+        zotero=None,
+        ontology=ontology,
+        target_prompt="Propose next Ru/C run toward ~68 A (6.8 nm) target period.",
+        guarded=True,
+    )
+    assert res.rejected_proposals == []
+    assert len(res.proposals) == 1
+
+
+

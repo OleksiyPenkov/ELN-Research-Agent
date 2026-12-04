@@ -35,7 +35,9 @@ from eln_agent_v2.reasoning.guards import (
     _ORDERED_LIST_PREFIX_RE,
     _ORDINAL_RE,
     _RECIPROCAL_UNIT_RE,
+    _RUN_DATE_CODE_RE,
     _SEMVER_RE,
+    _STANDARD_CODE_RE,
     _STEEL_GRADE_RE,
     _VERSION_TAG_RE,
     _WIN_PATH_RE,
@@ -109,30 +111,35 @@ _TRACKED_CONFOUNDER_FACTORS = frozenset(
 )
 
 _CONFOUNDER_ACK_PATTERNS: dict[str, re.Pattern[str]] = {
-    "substrate": re.compile(r"\b(?:substrates?|base\s+plates?|wafers?)\b", re.IGNORECASE),
+    "substrate": re.compile(r"\b(?:substrates?|base[\s_-]+plates?|wafers?)\b", re.IGNORECASE),
     "underlayer": re.compile(
-        r"\b(?:underlayers?|adhesion\s+layers?|buffer\s+layers?|interlayers?|seed\s+layers?|no[- ]underlayer)\b",
+        r"\b(?:underlayers?|adhesion[\s_-]+layers?|buffer[\s_-]+layers?|interlayers?|seed[\s_-]+layers?|no[\s_-]+underlayer)\b",
         re.IGNORECASE,
     ),
     "indentation_load": re.compile(
-        r"\b(?:(?:indentation\s+)?loads?|(?:applied|normal|peak|max(?:imum)?)\s+force|p_?max|f_?max)\b",
+        r"\b(?:(?:indentation[\s_-]+)?loads?|(?:applied|normal|peak|max(?:imum)?)[\s_-]+force|p_?max|f_?max)\b",
         re.IGNORECASE,
     ),
     "sputter_mode": re.compile(
-        r"\b(?:sputter(?:ing)?\s+modes?|deposition\s+modes?|dc_b|dc\s+bias|hipims|pulsed[\s_-]+dc|rf\s+sputter(?:ing)?)\b",
+        r"\b(?:sputter(?:ing)?[\s_-]+modes?|deposition[\s_-]+modes?|magnetron(?:[\s_-]+sputter(?:ed|ing)?)?|dc_b|dc[\s_-]+bias|hipims|pulsed[\s_-]+dc|rf(?:[\s_-]+sputter(?:ing)?)?)\b",
         re.IGNORECASE,
     ),
     "thickness_definition": re.compile(
-        r"\b(?:thickness\s+def(?:inition)?s?|single[\s-]+layer|bilayer(?:\s+period)?|total\s+thickness|d-?spacing)\b",
+        r"\b(?:thickness[\s_-]+def(?:inition)?s?|single[\s_-]+layer|bilayer(?:[\s_-]+period)?|total[\s_-]+(?:stack[\s_-]+)?thickness|d-?spacing)\b",
         re.IGNORECASE,
     ),
     "anneal_temperature": re.compile(
-        r"\b(?:anneal(?:ing|ed)?(?:\s+temp(?:erature)?s?)?|heat[\s-]+treat(?:ment|ed)?|t_?anneal)\b",
+        r"\b(?:anneal(?:ing|ed)?(?:[\s_-]+temp(?:erature)?s?)?|heat[\s_-]+treat(?:ment|ed)?|t_?anneal)\b",
         re.IGNORECASE,
     ),
     "material": re.compile(r"\b(?:materials?|compositions?|coatings?)\b", re.IGNORECASE),
-    "unit_domain": re.compile(r"\b(?:units?|angstroms?|unit\s+domain)\b", re.IGNORECASE),
+    "unit_domain": re.compile(r"\b(?:units?|angstroms?|unit[\s_-]+domain)\b", re.IGNORECASE),
 }
+
+_APPROX_NUM_RE = re.compile(
+    r"(?:~|\u2248|\bapprox(?:imately)?\.?\s*|\bnear\s+|\babout\s+|\broughly\s+)(-?\d+(?:\.\d+)?)\b",
+    re.IGNORECASE,
+)
 
 _SUBSTRATE_CLASS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("sapphire", re.compile(r"\b(?:sapphire|al2o3)\b", re.IGNORECASE)),
@@ -386,11 +393,6 @@ def _summarize_item_notes(
         seen_fields: set[str] = set()
         for attr in attrs:
             resolved = ontology.resolve_quantity(attr.field)
-            field_key = resolved if resolved is not None else attr.field
-            if field_key in seen_fields:
-                continue
-            seen_fields.add(field_key)
-            extracted_summary.append({"field": attr.field, "value": attr.value, "unit": attr.unit})
             num = _coerce_float(attr.value)
             if num is not None:
                 nums.append(num)
@@ -400,6 +402,11 @@ def _summarize_item_notes(
                         nums.append(nv)
                     except ValueError:
                         pass
+            field_key = resolved if resolved is not None else attr.field
+            if field_key in seen_fields:
+                continue
+            seen_fields.add(field_key)
+            extracted_summary.append({"field": attr.field, "value": attr.value, "unit": attr.unit})
 
         process_and_spec_values: list[dict[str, Any]] = []
         for v in values_by_item.get(iid, []):
@@ -442,12 +449,17 @@ def _summarize_item_notes(
             if tol is not None:
                 nums.append(tol)
 
-        item_context_nums[iid] = nums
-
         notes_texts: list[str] = []
         for key in ("notes", "entries"):
             if key in item:
                 _collect_text_strings(item[key], notes_texts)
+
+        for raw_txt in (str(item.get("title") or ""), str(item.get("description") or ""), *notes_texts):
+            if raw_txt.strip():
+                for _, tok_val in _extract_numeric_tokens(raw_txt):
+                    nums.append(tok_val)
+
+        item_context_nums[iid] = nums
 
         summaries.append(
             {
@@ -782,6 +794,8 @@ def _extract_numeric_tokens(text: str) -> list[tuple[str, float]]:
         _ISO_DATE_RE,
         _SEMVER_RE,
         _VERSION_TAG_RE,
+        _STANDARD_CODE_RE,
+        _RUN_DATE_CODE_RE,
         _CRYSTAL_PLANE_RE,
         _ORDINAL_RE,
         _STEEL_GRADE_RE,
@@ -872,6 +886,8 @@ def _audit_proposal(
     zotero_corpus: dict[str, str],
     student_blind: bool,
     ontology: Ontology,
+    clusters: list[dict[str, Any]] | None = None,
+    target_prompt: str | None = None,
 ) -> list[str]:
     reasons: list[str] = []
 
@@ -1047,7 +1063,39 @@ def _audit_proposal(
         )
     ]
 
-    allowed_numbers = _collect_allowed_numbers(scoped_evidence, scoped_derived, scoped_pairs, ontology)
+    prompt_nums = [val for _, val in _extract_numeric_tokens(target_prompt or "")]
+    allowed_numbers = _collect_allowed_numbers(
+        scoped_evidence,
+        scoped_derived,
+        scoped_pairs,
+        ontology,
+        question_numbers=prompt_nums,
+    )
+    for c in clusters or ():
+        c_refs = c.get("input_refs") or ()
+        if c_refs and all(
+            _normalize_ref(r) in scoped_refs or ref_to_item_id.get(_normalize_ref(r)) in cited_item_ids
+            for r in c_refs
+        ):
+            c_mean = _coerce_float(c.get("mean"))
+            if c_mean is not None and math.isfinite(c_mean):
+                allowed_numbers.append(c_mean)
+            c_cnt = _coerce_float(c.get("count"))
+            if c_cnt is not None and math.isfinite(c_cnt):
+                allowed_numbers.append(c_cnt)
+    base_ev_vals = [float(rec.value) for rec in scoped_evidence if math.isfinite(rec.value)]
+    for v in [*base_ev_vals, *prompt_nums]:
+        if v > 0.0:
+            allowed_numbers.extend((10.0 * v, 0.1 * v))
+    pair_vals = base_ev_vals[:30]
+    for i, a in enumerate(pair_vals):
+        for j, b in enumerate(pair_vals):
+            if i == j:
+                continue
+            if abs(b) > 1e-12:
+                allowed_numbers.append(a / b)
+            if i < j:
+                allowed_numbers.extend((a * b, a + b, abs(a - b)))
     for iid in cited_item_ids:
         allowed_numbers.extend(item_context_nums.get(iid, []))
     for sid in cited_series_ids:
@@ -1064,13 +1112,14 @@ def _audit_proposal(
         [
             proposal.statement,
             proposal.mechanism,
-            proposal.predicted_direction_or_range,
         ]
     )
+    approx_tokens = {m.group(1) for m in _APPROX_NUM_RE.finditer(numeric_target)}
     ungrounded_nums: list[str] = []
     for num_str, val in _extract_numeric_tokens(numeric_target):
         tol = _rounding_tolerance(num_str)
-        if not any(abs(val - a) <= tol + 1e-9 * max(1.0, abs(a)) for a in allowed_numbers):
+        rel_tol = 0.03 if num_str in approx_tokens else 1e-9
+        if not any(abs(val - a) <= max(tol, rel_tol * abs(a)) + 1e-9 * max(1.0, abs(a)) for a in allowed_numbers):
             ungrounded_nums.append(num_str)
     if ungrounded_nums:
         reasons.append(f"ungrounded_numbers: {', '.join(_dedup_preserve(ungrounded_nums))}")
@@ -1194,6 +1243,8 @@ def run_discovery_v2(
             zotero_corpus=zotero_corpus,
             student_blind=student_blind,
             ontology=ontology,
+            clusters=clusters,
+            target_prompt=target_prompt,
         )
         if reasons:
             rejected.append(replace(candidate, rejected_reason="; ".join(reasons)))

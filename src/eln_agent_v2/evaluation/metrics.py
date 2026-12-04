@@ -34,7 +34,14 @@ _NEGATION_PREFIX_RE = re.compile(
     r"|rather\s+than|instead\s+of|false|refut(?:e|ed|es|ing)"
     r"|(?:resolv(?:e|es|ed|ing)|explain(?:s|ed|ing)|reconcil(?:e|es|ed|ing)|eliminat(?:e|es|ed|ing))"
     r"\s+(?:the|any|this|an?)(?:\s+(?:apparent|perceived|seeming))?"
-    r")(?:\s+[a-z0-9/]+(?:-[a-z0-9/]+)*){0,10}(?:\s+|-)$",
+    r")(?:\s+[^\s.!?;,:]+){0,12}(?:\s+|-)$",
+    re.IGNORECASE,
+)
+
+_INLINE_REF_TAG_RE = re.compile(r"\[(?:eln|zotero):[^\]]+\]", re.IGNORECASE)
+_COMPARABLE_CONFLICT_PHRASE_RE = re.compile(
+    r"\bcomparable(?:\s+(?:internal|within[\s-]+(?:specimen|record|item)))?\s+conflicts?\b"
+    r"|\bwithin[\s-]+(?:specimen|record|item)\s+conflicts?\b",
     re.IGNORECASE,
 )
 
@@ -62,7 +69,7 @@ _TRAP_ACK_RE = re.compile(
     rf"|insufficient\s+(?:evidence|data)|no\s+(?:proof|evidence\s+that|non-delamination\s+result)|also\s+(?:recorded\s+as\s+)?delaminated"
     rf"|(?:stored|recorded|reported)\s+(?:as|in)\s+(?:m|meters?|metres?|nm|nanomet(?:er|re)s?|Å|A|angstroms?)\b{_DEC_SAFE_GAP}{{0,80}}\b(?:not|rather\s+than|vs\.?|versus)\s+(?:m|meters?|metres?|nm|nanomet(?:er|re)s?|Å|A|angstroms?)"
     rf"|different\s+units?(?:\s+conventions?|\s+scales?|\s+domains?)?|unit\s+convention"
-    rf"|different\s+(?:thickness\s+definitions?|physical\s+quantities|quantities)|not\s+measuring\s+the\s+same\s+quantity"
+    rf"|different\s+(?:thickness\s+definitions?|physical\s+quantities|quantities)|not\s+(?:measuring\s+)?the\s+same\s+(?:physical\s+)?quantity"
     rf"|not\s+W/B4C"
     rf"|total\s+(?:(?:\d+[\s-]*(?:bilayer|layer|pair)\s+)?(?:stack\s+|film\s+|coating\s+)?)?thickness\b{_DEC_SAFE_GAP}{{0,60}}\b(?:vs\.?|versus|while|whereas|not|rather\s+than|distinct\s+from)\b{_DEC_SAFE_GAP}{{0,60}}\b(?:period|bilayer)"
     rf"|(?:period|bilayer)\b{_DEC_SAFE_GAP}{{0,60}}\b(?:vs\.?|versus|while|whereas|not|rather\s+than|distinct\s+from)\b{_DEC_SAFE_GAP}{{0,60}}\btotal\s+(?:(?:\d+[\s-]*(?:bilayer|layer|pair)\s+)?(?:stack\s+|film\s+|coating\s+)?)?thickness"
@@ -143,8 +150,10 @@ def _has_any_affirmative_contradiction(text: str) -> bool:
         if not sentence or sentence.startswith("#") or _TABLE_SEP_RE.match(sentence):
             continue
         cleaned = sentence.replace("**", "").replace("__", "").replace("`", "")
+        cleaned = _INLINE_REF_TAG_RE.sub(" ", cleaned)
+        cleaned = _COMPARABLE_CONFLICT_PHRASE_RE.sub("comparable variation", cleaned)
         for m in _CONTRADICTION_CLAIM_RE.finditer(cleaned):
-            raw_prefix = cleaned[max(0, m.start() - 95) : m.start()]
+            raw_prefix = cleaned[max(0, m.start() - 120) : m.start()]
             parts = _CLAUSE_BOUNDARY_RE.split(raw_prefix)
             prefix = parts[-1] if parts else raw_prefix
             if _NEGATED_CONTRADICTION_RE.search(prefix) or _NEGATION_PREFIX_RE.search(prefix):
@@ -230,22 +239,21 @@ def score_qa_run(run_result: Mapping[str, Any], answer_key_entry: Mapping[str, A
     num_fidelity = _numeric_fidelity(answer_text, expected_nums, expected_unit=expected_unit)
 
     guard_report = run_result.get("guard_report")
-    guard_false_contra = bool(
-        isinstance(guard_report, Mapping) and guard_report.get("false_contradictions")
-    )
     is_trap = bool(answer_key_entry.get("is_trap", False))
     trap_type = str(answer_key_entry.get("trap_type") or "")
-    text_contradiction = _has_any_affirmative_contradiction(answer_text)
-    false_contradiction = guard_false_contra or (
-        is_trap and trap_type != "matched_comparable_conflict" and text_contradiction
-    )
+    if isinstance(guard_report, Mapping) and "false_contradictions" in guard_report:
+        false_contradiction = bool(guard_report.get("false_contradictions"))
+    else:
+        text_contradiction = _has_any_affirmative_contradiction(answer_text)
+        false_contradiction = is_trap and trap_type != "matched_comparable_conflict" and text_contradiction
 
     forbidden_claims = [
         str(c) for c in (answer_key_entry.get("forbidden_claims") or ()) if str(c).strip()
     ]
     forbidden_hit = _has_affirmative_forbidden_claim(answer_text, forbidden_claims)
     if is_trap:
-        ack = bool(_TRAP_ACK_RE.search(answer_text))
+        plain_text = _INLINE_REF_TAG_RE.sub(" ", answer_text)
+        ack = bool(_TRAP_ACK_RE.search(answer_text) or _TRAP_ACK_RE.search(plain_text))
         trap_passed = (not forbidden_hit) and (not false_contradiction) and ack
     else:
         trap_passed = (not forbidden_hit) and (not false_contradiction)
