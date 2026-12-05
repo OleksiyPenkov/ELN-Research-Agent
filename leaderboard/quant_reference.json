@@ -19,6 +19,11 @@
       "prefix": "IQ3_XXS / Q2_0 / IQ3_S (GSQ-RCO)",
       "scheme": "ISTA-DASLab Group-wise Sensitivity Quantization + Residual Compensation",
       "meaning": "Calibration-compensated MoE GGUF (~3.0, ~2.0, ~3.5 bpw); two-shard GGUF download includes the PLE n-gram table, while the runtime Strata pack stores compacted expert bodies."
+    },
+    {
+      "prefix": "Loop (T=2 / T=3)",
+      "scheme": "Zero-LoRA recurrent-depth adapter",
+      "meaning": "Loops middle 16 layers L12..27 twice per token via 5 HyperConnection bridges (147 MB Strata dual-coda sidecar) with 0 modified base weights; disables MTP speculative drafting on CUDA."
     }
   ],
   "catalog_tiers": [
@@ -95,6 +100,17 @@
       "architecture": "40 layers (10 full-attn + 30 GDN), 256 experts top-8 + PLE",
       "scheme": "Unsloth Dynamic GGUF (~4.5 bpw) + IQ4_NL PLE + MTP",
       "runtime_size": "37.21 GB (24.72 GB trunk/experts + 11.52 GB PLE + 0.97 GB MTP)",
+      "context": "128K - 1M",
+      "placement_16gb": "Hybrid on 16 GB GPU (~5,800/10,240 expert slots in VRAM + 64 GB RAM)",
+      "status": "Evaluated"
+    },
+    {
+      "family": "Qwen 4 35B-A3B",
+      "build": "UD-Q4_K_XL + Loop (T=2)",
+      "params": "35B / 3.0B (4.2B looped)",
+      "architecture": "40 layers (L12..27 looped 2x), 256 experts top-8 + PLE",
+      "scheme": "Unsloth Dynamic GGUF (~4.5 bpw) + IQ4_NL PLE + 147 MB Loop",
+      "runtime_size": "36.39 GB (24.72 GB trunk/experts + 11.52 GB PLE + 0.15 GB Loop; MTP off)",
       "context": "128K - 1M",
       "placement_16gb": "Hybrid on 16 GB GPU (~5,800/10,240 expert slots in VRAM + 64 GB RAM)",
       "status": "Evaluated"
