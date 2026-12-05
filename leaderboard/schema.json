@@ -1,0 +1,213 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ELN-ReasonBench-Open Leaderboard Entry",
+  "type": "object",
+  "required": [
+    "entry_id",
+    "model_name",
+    "model_family",
+    "model_type",
+    "status",
+    "commit",
+    "temperature",
+    "seed",
+    "submitted_at",
+    "provenance",
+    "tracks"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "entry_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9\\-]*$"
+    },
+    "model_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "model_family": {
+      "type": "string",
+      "minLength": 1
+    },
+    "model_type": {
+      "type": "string",
+      "enum": ["local-quantized", "proprietary-api", "open-weights-api"]
+    },
+    "quantization": {
+      "type": ["string", "null"]
+    },
+    "status": {
+      "type": "string",
+      "enum": ["complete", "running"]
+    },
+    "commit": {
+      "type": "string",
+      "minLength": 7
+    },
+    "temperature": {
+      "type": "number"
+    },
+    "seed": {
+      "type": "integer"
+    },
+    "submitted_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "specs": {
+      "type": "object",
+      "required": [
+        "params_total",
+        "params_active",
+        "quant_scheme",
+        "weights_gb",
+        "context_window",
+        "placement_16gb"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "params_total": { "type": "string" },
+        "params_active": { "type": "string" },
+        "architecture": { "type": "string" },
+        "quant_scheme": { "type": "string" },
+        "weights_gb": { "type": "string" },
+        "context_window": { "type": "string" },
+        "placement_16gb": { "type": "string" }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": [
+        "track_a_qa_sha256",
+        "track_a_discovery_sha256",
+        "track_b_qa_sha256",
+        "track_b_discovery_sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "track_a_qa_sha256": { "type": ["string", "null"] },
+        "track_a_discovery_sha256": { "type": ["string", "null"] },
+        "track_b_qa_sha256": { "type": ["string", "null"] },
+        "track_b_discovery_sha256": { "type": ["string", "null"] }
+      }
+    },
+    "tracks": {
+      "type": "object",
+      "required": ["track_a", "track_b"],
+      "additionalProperties": false,
+      "properties": {
+        "track_a": { "$ref": "#/$defs/trackResult" },
+        "track_b": { "$ref": "#/$defs/trackResult" }
+      }
+    }
+  },
+  "$defs": {
+    "functionalConfig": {
+      "type": "string",
+      "enum": [
+        "Search-only",
+        "Standard RAG",
+        "ReAct tool agent",
+        "Typed-table filter",
+        "Prompt-only agent",
+        "Rule-guarded agent"
+      ]
+    },
+    "qaArmMetrics": {
+      "type": "object",
+      "required": [
+        "count",
+        "mean_recall",
+        "mean_precision",
+        "mean_f1",
+        "mean_numeric_fidelity",
+        "trap_pass_rate",
+        "total_false_contradictions",
+        "total_hallucinated_citations",
+        "total_leakage_violations"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "count": { "type": "integer", "minimum": 1 },
+        "mean_recall": { "type": "number", "minimum": 0, "maximum": 1 },
+        "mean_precision": { "type": "number", "minimum": 0, "maximum": 1 },
+        "mean_f1": { "type": "number", "minimum": 0, "maximum": 1 },
+        "mean_numeric_fidelity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "trap_pass_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "total_false_contradictions": { "type": "integer", "minimum": 0 },
+        "total_hallucinated_citations": { "type": "integer", "minimum": 0 },
+        "total_leakage_violations": { "type": "integer", "minimum": 0 },
+        "first_pass_clean_rate": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+        "mean_elapsed_seconds": { "type": ["number", "null"] },
+        "total_cost_usd": { "type": ["number", "null"] },
+        "source_label": { "type": ["string", "null"] }
+      }
+    },
+    "discoveryArmMetrics": {
+      "type": "object",
+      "required": [
+        "count",
+        "mean_accepted",
+        "mean_rejected",
+        "total_leakage_violations"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "count": { "type": "integer", "minimum": 1 },
+        "mean_accepted": { "type": "number", "minimum": 0 },
+        "mean_rejected": { "type": "number", "minimum": 0 },
+        "total_leakage_violations": { "type": "integer", "minimum": 0 },
+        "mean_elapsed_seconds": { "type": ["number", "null"] },
+        "total_cost_usd": { "type": ["number", "null"] },
+        "source_label": { "type": ["string", "null"] }
+      }
+    },
+    "trackResult": {
+      "type": "object",
+      "required": ["qa", "discovery"],
+      "additionalProperties": false,
+      "properties": {
+        "qa": {
+          "type": "object",
+          "required": ["status", "suite_size", "arms"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "type": "string", "enum": ["complete", "running"] },
+            "suite_size": { "type": ["integer", "null"] },
+            "arms": {
+              "type": ["object", "null"],
+              "propertyNames": { "$ref": "#/$defs/functionalConfig" },
+              "additionalProperties": { "$ref": "#/$defs/qaArmMetrics" }
+            },
+            "full_suite_size": { "type": ["integer", "null"] },
+            "full_arms": {
+              "type": ["object", "null"],
+              "propertyNames": { "$ref": "#/$defs/functionalConfig" },
+              "additionalProperties": { "$ref": "#/$defs/qaArmMetrics" }
+            }
+          }
+        },
+        "discovery": {
+          "type": "object",
+          "required": ["status", "target_count", "arms"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "type": "string", "enum": ["complete", "running"] },
+            "target_count": { "type": ["integer", "null"] },
+            "arms": {
+              "type": ["object", "null"],
+              "propertyNames": { "$ref": "#/$defs/functionalConfig" },
+              "additionalProperties": { "$ref": "#/$defs/discoveryArmMetrics" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,380 @@
+{
+  "entry_id": "deepseek-v4-1-flash",
+  "model_name": "DeepSeek-V4.1-Flash",
+  "model_family": "DeepSeek",
+  "model_type": "proprietary-api",
+  "quantization": "High thinking",
+  "status": "complete",
+  "commit": "0a44785",
+  "temperature": 0.0,
+  "seed": 1,
+  "submitted_at": "2026-12-05",
+  "notes": [
+    "Track B primary table reports the 24-question subset; full 48-question suite Rule-guarded agent achieved F1 = 0.871 and Trap Pass = 92.9%.",
+    "ReAct tool agent Track B QA reported 4 raw leakage flags (8 in 48-Q) from a file_id=687 telemetry false alarm; 0 real masked leaks occurred."
+  ],
+  "specs": {
+    "params_total": "Cloud MoE",
+    "params_active": "Cloud API",
+    "architecture": "Cloud reasoning endpoint",
+    "quant_scheme": "Server FP8/BF16 (High thinking)",
+    "weights_gb": "0 GB local (API)",
+    "context_window": "128K+",
+    "placement_16gb": "Remote API reference"
+  },
+  "provenance": {
+    "track_a_qa_sha256": null,
+    "track_a_discovery_sha256": null,
+    "track_b_qa_sha256": null,
+    "track_b_discovery_sha256": null
+  },
+  "tracks": {
+    "track_a": {
+      "qa": {
+        "status": "complete",
+        "suite_size": 36,
+        "arms": {
+          "Search-only": {
+            "count": 36,
+            "mean_recall": 0.9444444444444444,
+            "mean_precision": 0.25456349206349205,
+            "mean_f1": 0.38223674473674474,
+            "mean_numeric_fidelity": 0.600462962962963,
+            "trap_pass_rate": 0.07142857142857142,
+            "total_false_contradictions": 5,
+            "total_hallucinated_citations": 0,
+            "total_leakage_violations": 0,
+            "first_pass_clean_rate": 0.25,
+            "mean_elapsed_seconds": 2.613027777777778,
+            "total_cost_usd": null
+          },
+          "Standard RAG": {
+            "count": 36,
+            "mean_recall": 0.9351851851851851,
+            "mean_precision": 0.7699074074074074,
+            "mean_f1": 0.8112316695650029,
+            "mean_numeric_fidelity": 0.6328703703703704,
+            "trap_pass_rate": 0.42857142857142855,
+            "total_false_contradictions": 3,
+            "total_hallucinated_citations": 1,
+            "total_leakage_violations": 0,
+            "first_pass_clean_rate": 0.3611111111111111,
+            "mean_elapsed_seconds": 10.822138888888889,
+            "total_cost_usd": 0.03894929999999999
+          },
+          "ReAct tool agent": {
+            "count": 36,
+            "mean_recall": 1.0,
+            "mean_precision": 0.6697851531184864,
+            "mean_f1": 0.758282227032227,
+            "mean_numeric_fidelity": 1.0,
+            "trap_pass_rate": 0.2857142857142857,
+            "total_false_contradictions": 9,
+            "total_hallucinated_citations": 206,
+            "total_leakage_violations": 0,
+            "first_pass_clean_rate": 0.16666666666666666,
+            "mean_elapsed_seconds": 70.02602777777777,
+            "total_cost_usd": 1.444499615999999
+          },
+          "Typed-table filter": {
+            "count": 36,
+            "mean_recall": 0.9930555555555556,
+            "mean_precision": 0.14839501994107257,
+            "mean_f1": 0.2491929368243662,
+            "mean_numeric_fidelity": 0.46759259259259256,
+            "trap_pass_rate": 0.0,
+            "total_false_contradictions": 14,
+            "total_hallucinated_citations": 0,
+            "total_leakage_violations": 0,
+            "first_pass_clean_rate": 0.1111111111111111,
+            "mean_elapsed_seconds": 22.836361111111113,
+            "total_cost_usd": 0.10875810000000001
+          },
+          "Prompt-only agent": {
+            "count": 36,
+            "mean_recall": 0.9652777777777778,
+            "mean_precision": 0.9314814814814815,
+            "mean_f1": 0.9342472342472343,
+            "mean_numeric_fidelity": 0.9189814814814815,
+            "trap_pass_rate": 1.0,
+            "total_false_contradictions": 0,
+            "total_hallucinated_citations": 0,
+            "total_leakage_violations": 0,
+            "first_pass_clean_rate": 0.8333333333333334,
+            "mean_elapsed_seconds": 15.001555555555557,
+            "total_cost_usd": 0.15570032399999995
+          },
+          "Rule-guarded agent": {
+            "count": 36,
+            "mean_recall": 0.9930555555555556,
+            "mean_precision": 0.9263888888888889,
+            "mean_f1": 0.9499338624338625,
+            "mean_numeric_fidelity": 0.9583333333333334,
+            "trap_pass_rate": 1.0,
+            "total_false_contradictions": 0,
+            "total_hallucinated_citations": 0,
+            "total_leakage_violations": 0,
+            "first_pass_clean_rate": 0.8333333333333334,
+            "mean_elapsed_seconds": 17.01636111111111,
+            "total_cost_usd": 0.183816246
+          }
+        }
+      },
+      "discovery": {
+        "status": "complete",
+        "target_count": 8,
+        "arms": {
+          "ReAct tool agent": {
+            "count": 8,
+            "mean_accepted": 3.0,
+            "mean_rejected": 0.0,
+            "total_leakage_violations": 0,
+            "mean_elapsed_seconds": 118.90225,
+            "total_cost_usd": 0.386256804
+          },
+          "Typed-table filter": {
+            "count": 8,
+            "mean_accepted": 0.0,
+            "mean_rejected": 0.0,
+            "total_leakage_violations": 0,
+            "mean_elapsed_seconds": 36.111,
+            "total_cost_usd": 0.048324599999999995
+          },
+          "Prompt-only agent": {
+            "count": 8,
+            "mean_accepted": 3.0,
+            "mean_rejected": 0.0,
+            "total_leakage_violations": 0,
+            "mean_elapsed_seconds": 61.359375,
+            "total_cost_usd": 0.16426559999999998
+          },
+          "Rule-guarded agent": {
+            "count": 8,
+            "mean_accepted": 2.0,
+            "mean_rejected": 1.0,
+            "total_leakage_violations": 0,
+            "mean_elapsed_seconds": 72.754375,
+            "total_cost_usd": 0.17812409999999998
+          }
+        }
+      }
+    },
+    "track_b": {
+      "qa": {
+        "status": "complete",
+        "suite_size": 24,
+        "arms": {
+          "Search-only": {
+            "count": 24,
+            "mean_recall": 0.8027777777777777,
+            "mean_precision": 0.30553902116402115,
+            "mean_f1": 0.41154182146829205,
+            "mean_numeric_fidelity": 0.7505291005291005,
+            "trap_pass_rate": 0.0,
+            "total_false_contradictions": 0,
+            "total_hallucinated_citations": 0,
+            "total_leakage_violations": 0,
+            "first_pass_clean_rate": 0.20833333333333334,
+            "mean_elapsed_seconds": 0.8315833333333332,
+            "total_cost_usd": null
+          },
+          "Standard RAG": {
+            "count": 24,
+            "mean_recall": 0.7854166666666668,
+            "mean_precision": 0.6740304834054834,
+            "mean_f1": 0.6798230704480704,
+            "mean_numeric_fidelity": 0.7686507936507936,
+            "trap_pass_rate": 0.625,
+            "total_false_contradictions": 1,
+            "total_hallucinated_citations": 1,
+            "total_leakage_violations": 0,
+            "first_pass_clean_rate": 0.3333333333333333,
+            "mean_elapsed_seconds": 9.958791666666666,
+            "total_cost_usd": 0.028780782
+          },
+          "ReAct tool agent": {
+            "count": 24,
+            "mean_recall": 0.9652777777777778,
+            "mean_precision": 0.7531911375661376,
+            "mean_f1": 0.8074132188262623,
+            "mean_numeric_fidelity": 0.9555555555555556,
+            "trap_pass_rate": 0.5,
+            "total_false_contradictions": 4,
+            "total_hallucinated_citations": 135,
+            "total_leakage_violations": 4,
+            "first_pass_clean_rate": 0.25,
+            "mean_elapsed_seconds": 79.37495833333334,
+            "total_cost_usd": 0.7052426580000002
+          },
+          "Typed-table filter": {
+            "count": 24,
+            "mean_recall": 0.7368055555555556,
+            "mean_precision": 0.10624127354193229,
+            "mean_f1": 0.15382537706757116,
+            "mean_numeric_fidelity": 0.4417328042328042,
+            "trap_pass_rate": 0.0,
+            "total_false_contradictions": 8,
+            "total_hallucinated_citations": 47,
+            "total_leakage_violations": 0,
+            "first_pass_clean_rate": 0.041666666666666664,
+            "mean_elapsed_seconds": 166.52533333333335,
+            "total_cost_usd": 0.6552515099999998
+          },
+          "Prompt-only agent": {
+            "count": 24,
+            "mean_recall": 0.9365079365079364,
+            "mean_precision": 0.8773974867724869,
+            "mean_f1": 0.8688485125985127,
+            "mean_numeric_fidelity": 0.9299272486772487,
+            "trap_pass_rate": 0.875,
+            "total_false_contradictions": 0,
+            "total_hallucinated_citations": 0,
+            "total_leakage_violations": 0,
+            "first_pass_clean_rate": 0.7916666666666666,
+            "mean_elapsed_seconds": 58.957375000000006,
+            "total_cost_usd": 0.25728023400000005
+          },
+          "Rule-guarded agent": {
+            "count": 24,
+            "mean_recall": 0.9365079365079364,
+            "mean_precision": 0.900892857142857,
+            "mean_f1": 0.8843043530543531,
+            "mean_numeric_fidelity": 0.9358796296296297,
+            "trap_pass_rate": 1.0,
+            "total_false_contradictions": 0,
+            "total_hallucinated_citations": 0,
+            "total_leakage_violations": 0,
+            "first_pass_clean_rate": 0.75,
+            "mean_elapsed_seconds": 70.98225000000001,
+            "total_cost_usd": 0.31627037999999996
+          }
+        },
+        "full_suite_size": 48,
+        "full_arms": {
+          "Search-only": {
+            "count": 48,
+            "mean_recall": 0.765625,
+            "mean_precision": 0.2730820105820106,
+            "mean_f1": 0.37463630459953984,
+            "mean_numeric_fidelity": 0.7679728835978836,
+            "trap_pass_rate": 0.0,
+            "total_false_contradictions": 0,
+            "total_hallucinated_citations": 0,
+            "total_leakage_violations": 0,
+            "first_pass_clean_rate": 0.3125,
+            "mean_elapsed_seconds": 0.8332708333333333,
+            "total_cost_usd": null
+          },
+          "Standard RAG": {
+            "count": 48,
+            "mean_recall": 0.7527777777777778,
+            "mean_precision": 0.6749120670995671,
+            "mean_f1": 0.664001171078377,
+            "mean_numeric_fidelity": 0.7603670634920635,
+            "trap_pass_rate": 0.5714285714285714,
+            "total_false_contradictions": 1,
+            "total_hallucinated_citations": 2,
+            "total_leakage_violations": 0,
+            "first_pass_clean_rate": 0.375,
+            "mean_elapsed_seconds": 9.5405,
+            "total_cost_usd": 0.055501098
+          },
+          "ReAct tool agent": {
+            "count": 48,
+            "mean_recall": 0.946701388888889,
+            "mean_precision": 0.6941855309042809,
+            "mean_f1": 0.7593230040646136,
+            "mean_numeric_fidelity": 0.967361111111111,
+            "trap_pass_rate": 0.42857142857142855,
+            "total_false_contradictions": 6,
+            "total_hallucinated_citations": 191,
+            "total_leakage_violations": 8,
+            "first_pass_clean_rate": 0.2708333333333333,
+            "mean_elapsed_seconds": 92.39754166666667,
+            "total_cost_usd": 1.617226554
+          },
+          "Typed-table filter": {
+            "count": 48,
+            "mean_recall": 0.6786458333333334,
+            "mean_precision": 0.14898765971673114,
+            "mean_f1": 0.15698621673748012,
+            "mean_numeric_fidelity": 0.487880291005291,
+            "trap_pass_rate": 0.0,
+            "total_false_contradictions": 14,
+            "total_hallucinated_citations": 164,
+            "total_leakage_violations": 0,
+            "first_pass_clean_rate": 0.10416666666666667,
+            "mean_elapsed_seconds": 176.62520833333335,
+            "total_cost_usd": 1.4463002639999991
+          },
+          "Prompt-only agent": {
+            "count": 48,
+            "mean_recall": 0.9238095238095237,
+            "mean_precision": 0.8320849867724868,
+            "mean_f1": 0.8440523120670179,
+            "mean_numeric_fidelity": 0.9271164021164021,
+            "trap_pass_rate": 0.9285714285714286,
+            "total_false_contradictions": 0,
+            "total_hallucinated_citations": 0,
+            "total_leakage_violations": 0,
+            "first_pass_clean_rate": 0.8125,
+            "mean_elapsed_seconds": 63.94885416666667,
+            "total_cost_usd": 0.5350999259999999
+          },
+          "Rule-guarded agent": {
+            "count": 48,
+            "mean_recall": 0.9307539682539683,
+            "mean_precision": 0.8702245670995671,
+            "mean_f1": 0.871244873547505,
+            "mean_numeric_fidelity": 0.9099537037037037,
+            "trap_pass_rate": 0.9285714285714286,
+            "total_false_contradictions": 0,
+            "total_hallucinated_citations": 0,
+            "total_leakage_violations": 0,
+            "first_pass_clean_rate": 0.6458333333333334,
+            "mean_elapsed_seconds": 72.0808125,
+            "total_cost_usd": 0.6261373320000001
+          }
+        }
+      },
+      "discovery": {
+        "status": "complete",
+        "target_count": 4,
+        "arms": {
+          "ReAct tool agent": {
+            "count": 4,
+            "mean_accepted": 2.75,
+            "mean_rejected": 0.0,
+            "total_leakage_violations": 1,
+            "mean_elapsed_seconds": 254.63150000000002,
+            "total_cost_usd": 0.285779448
+          },
+          "Typed-table filter": {
+            "count": 4,
+            "mean_accepted": 0.0,
+            "mean_rejected": 0.0,
+            "total_leakage_violations": 0,
+            "mean_elapsed_seconds": 1.068,
+            "total_cost_usd": null
+          },
+          "Prompt-only agent": {
+            "count": 4,
+            "mean_accepted": 3.0,
+            "mean_rejected": 0.0,
+            "total_leakage_violations": 0,
+            "mean_elapsed_seconds": 199.45125000000002,
+            "total_cost_usd": 0.11333907
+          },
+          "Rule-guarded agent": {
+            "count": 4,
+            "mean_accepted": 0.25,
+            "mean_rejected": 2.75,
+            "total_leakage_violations": 0,
+            "mean_elapsed_seconds": 190.947,
+            "total_cost_usd": 0.107838318
+          }
+        }
+      }
+    }
+  }
+}

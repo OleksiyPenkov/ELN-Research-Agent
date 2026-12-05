@@ -1,0 +1,169 @@
+{
+  "naming_guide": [
+    {
+      "prefix": "SQ-10 / SQ-15 / SQ-20",
+      "scheme": "Strata native .strata v1.1 (SF4 + MX8)",
+      "meaning": "Number denotes approximate weight file size in GB (10.47, 14.35, 19.37 GB), not bit-width. SQ-20 is bit-exact lossless (0.00000 KLD); SQ-15 and SQ-10 are mixed SF4/MX8 packs."
+    },
+    {
+      "prefix": "Compact / Balanced / Ultra",
+      "scheme": "Strata native .strata v1.2 + PLE GGUF",
+      "meaning": "VRAM-targeted tiers for Qwen 4 35B-A3B (11.49, 22.64, 28.08 GB model weights on GPU) paired with an 11.52 GB Q4 (or 21.76 GB Q8_0) PLE n-gram table in host RAM."
+    },
+    {
+      "prefix": "UD-Q4_K_XL / UD-IQ4_XS / UD-IQ3_XXS",
+      "scheme": "Unsloth Dynamic (UD) mixed-precision GGUF",
+      "meaning": "Importance-matrix quantization (~4.5, ~4.0, ~3.0 bpw) that widens sensitive attention, gate, and down tensors to higher precision; converted to a Strata expert pack at install."
+    },
+    {
+      "prefix": "IQ3_XXS / Q2_0 / IQ3_S (GSQ-RCO)",
+      "scheme": "ISTA-DASLab Group-wise Sensitivity Quantization + Residual Compensation",
+      "meaning": "Calibration-compensated MoE GGUF (~3.0, ~2.0, ~3.5 bpw); two-shard GGUF download includes the PLE n-gram table, while the runtime Strata pack stores compacted expert bodies."
+    }
+  ],
+  "catalog_tiers": [
+    {
+      "family": "Inkling 2 Mini",
+      "build": "SQ-10",
+      "params": "26.4B / 3.4B (5.4B looped)",
+      "architecture": "24 physical -> 48 virtual looped visits + DFlash 2",
+      "scheme": "Strata .strata v1.1 (SF4 + MX8)",
+      "runtime_size": "10.47 GB (9.75 GiB)",
+      "context": "128K - 1M",
+      "placement_16gb": "100% VRAM on 12-16 GB GPU (1.87 GB dense + 8.60 GB experts)",
+      "status": "Evaluated"
+    },
+    {
+      "family": "Inkling 2 Mini",
+      "build": "SQ-15",
+      "params": "26.4B / 3.4B (5.4B looped)",
+      "architecture": "24 physical -> 48 virtual looped visits + DFlash 2",
+      "scheme": "Strata .strata v1.1 (SF4 + MX8)",
+      "runtime_size": "14.35 GB (13.36 GiB)",
+      "context": "128K - 1M",
+      "placement_16gb": "100% VRAM on 16+ GB GPU (2.07 GB dense + 12.28 GB experts)",
+      "status": "Evaluated"
+    },
+    {
+      "family": "Inkling 2 Mini",
+      "build": "SQ-20",
+      "params": "26.4B / 3.4B (5.4B looped)",
+      "architecture": "24 physical -> 48 virtual looped visits + DFlash 2",
+      "scheme": "Strata .strata v1.1 lossless (SF4 + MX8)",
+      "runtime_size": "19.37 GB (18.04 GiB)",
+      "context": "128K - 1M",
+      "placement_16gb": "100% VRAM on 24+ GB GPU (hybrid spill on 16 GB)",
+      "status": "Reference tier"
+    },
+    {
+      "family": "Qwen 4 35B-A3B",
+      "build": "Compact",
+      "params": "35B / 3.0B",
+      "architecture": "40 layers (10 full-attn + 30 GDN), 256 experts top-8 + PLE",
+      "scheme": "Strata .strata v1.2 + PLE-Q4",
+      "runtime_size": "23.39 GB (11.49 GB model + 11.52 GB PLE + 0.38 GB MTP)",
+      "context": "128K - 512K",
+      "placement_16gb": "100% model in 16 GB VRAM; PLE table in host RAM",
+      "status": "Reference tier"
+    },
+    {
+      "family": "Qwen 4 35B-A3B",
+      "build": "Balanced",
+      "params": "35B / 3.0B",
+      "architecture": "40 layers (10 full-attn + 30 GDN), 256 experts top-8 + PLE",
+      "scheme": "Strata .strata v1.2 + PLE-Q4",
+      "runtime_size": "34.54 GB (22.64 GB model + 11.52 GB PLE + 0.38 GB MTP)",
+      "context": "128K - 512K",
+      "placement_16gb": "24 GB GPU tier (hybrid experts + PLE in RAM on 16 GB)",
+      "status": "Reference tier"
+    },
+    {
+      "family": "Qwen 4 35B-A3B",
+      "build": "Ultra",
+      "params": "35B / 3.0B",
+      "architecture": "40 layers (10 full-attn + 30 GDN), 256 experts top-8 + PLE",
+      "scheme": "Strata .strata v1.2 + PLE-Q4/Q8",
+      "runtime_size": "39.98 GB (28.08 GB model + 11.52 GB PLE + 0.38 GB MTP)",
+      "context": "128K - 512K",
+      "placement_16gb": "32+ GB GPU tier (hybrid on 16 GB)",
+      "status": "Reference tier"
+    },
+    {
+      "family": "Qwen 4 35B-A3B",
+      "build": "UD-Q4_K_XL",
+      "params": "35B / 3.0B",
+      "architecture": "40 layers (10 full-attn + 30 GDN), 256 experts top-8 + PLE",
+      "scheme": "Unsloth Dynamic GGUF (~4.5 bpw) + IQ4_NL PLE + MTP",
+      "runtime_size": "37.21 GB (24.72 GB trunk/experts + 11.52 GB PLE + 0.97 GB MTP)",
+      "context": "128K - 1M",
+      "placement_16gb": "Hybrid on 16 GB GPU (~5,800/10,240 expert slots in VRAM + 64 GB RAM)",
+      "status": "Evaluated"
+    },
+    {
+      "family": "Qwen 4 35B-A3B",
+      "build": "UD-IQ4_XS",
+      "params": "35B / 3.0B",
+      "architecture": "40 layers (10 full-attn + 30 GDN), 256 experts top-8 + PLE",
+      "scheme": "Unsloth Dynamic GGUF (~4.0 bpw) + IQ4_NL PLE + MTP",
+      "runtime_size": "33.01 GB (20.52 GB trunk/experts + 11.52 GB PLE + 0.97 GB MTP)",
+      "context": "128K - 1M",
+      "placement_16gb": "20-24 GB GPU tier (hybrid on 16 GB + 64 GB RAM)",
+      "status": "Reference tier"
+    },
+    {
+      "family": "Qwen 4 35B-A3B",
+      "build": "UD-IQ3_XXS",
+      "params": "35B / 3.0B",
+      "architecture": "40 layers (10 full-attn + 30 GDN), 256 experts top-8 + PLE",
+      "scheme": "Unsloth Dynamic GGUF (~3.0 bpw) + IQ4_NL PLE + MTP",
+      "runtime_size": "29.70 GB (17.21 GB trunk/experts + 11.52 GB PLE + 0.97 GB MTP)",
+      "context": "128K - 1M",
+      "placement_16gb": "16 GB GPU tier (hybrid PLE in RAM)",
+      "status": "Reference tier"
+    },
+    {
+      "family": "Qwen 3.8 Flash-Next",
+      "build": "Q2_0",
+      "params": "122B / 3.0B",
+      "architecture": "48 layers, 512 experts/layer + PLE",
+      "scheme": "GSQ-RCO GGUF (~2.0 bpw) + Strata pack",
+      "runtime_size": "35.48 GB pack (66.42 GB GGUF)",
+      "context": "128K",
+      "placement_16gb": "Hybrid 16 GB VRAM + 48+ GB RAM",
+      "status": "Reference tier"
+    },
+    {
+      "family": "Qwen 3.8 Flash-Next",
+      "build": "IQ3_XXS",
+      "params": "122B / 3.0B",
+      "architecture": "48 layers, 512 experts/layer + PLE",
+      "scheme": "GSQ-RCO GGUF (~3.0 bpw) + Strata pack",
+      "runtime_size": "44.47 GB pack (75.84 GB GGUF)",
+      "context": "128K",
+      "placement_16gb": "Hybrid 16 GB VRAM + 60+ GB RAM",
+      "status": "Evaluated"
+    },
+    {
+      "family": "Qwen 3.8 Flash-Next",
+      "build": "IQ3_S",
+      "params": "122B / 3.0B",
+      "architecture": "48 layers, 512 experts/layer + PLE",
+      "scheme": "GSQ-RCO GGUF (~3.5 bpw) + Strata pack",
+      "runtime_size": "51.85 GB pack (83.60 GB GGUF)",
+      "context": "128K",
+      "placement_16gb": "Hybrid 16 GB VRAM + 64 GB RAM",
+      "status": "Reference tier"
+    },
+    {
+      "family": "DeepSeek-V4.1-Flash",
+      "build": "High thinking",
+      "params": "Cloud MoE",
+      "architecture": "Cloud reasoning endpoint",
+      "scheme": "Server FP8/BF16 API",
+      "runtime_size": "0 GB local (Cloud API)",
+      "context": "128K+",
+      "placement_16gb": "Remote API reference",
+      "status": "Evaluated"
+    }
+  ]
+}

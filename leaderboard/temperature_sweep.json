@@ -1,0 +1,328 @@
+{
+  "rows": [
+    {
+      "temperature": "0.0",
+      "config": "Standard RAG",
+      "seeds": [
+        1
+      ],
+      "n": 36,
+      "f1_mean": 0.8465287798621133,
+      "f1_sd": 0.0,
+      "num_fidelity_mean": 0.6189814814814816,
+      "num_fidelity_sd": 0.0,
+      "trap_pass_mean": 0.5,
+      "trap_pass_sd": 0.0,
+      "false_contradictions": 2,
+      "hallucinated_citations": 0,
+      "guard_violation_rate": 0.0,
+      "guard_repair_rate": 0.0,
+      "first_pass_clean_rate": 0.3611111111111111,
+      "mean_elapsed_seconds": 9.672305555555555
+    },
+    {
+      "temperature": "0.0",
+      "config": "Prompt-only agent",
+      "seeds": [
+        1
+      ],
+      "n": 36,
+      "f1_mean": 0.9405643738977072,
+      "f1_sd": 0.0,
+      "num_fidelity_mean": 0.9768518518518517,
+      "num_fidelity_sd": 0.0,
+      "trap_pass_mean": 1.0,
+      "trap_pass_sd": 0.0,
+      "false_contradictions": 0,
+      "hallucinated_citations": 0,
+      "guard_violation_rate": 0.0,
+      "guard_repair_rate": 0.0,
+      "first_pass_clean_rate": 0.9444444444444444,
+      "mean_elapsed_seconds": 21.58341666666667
+    },
+    {
+      "temperature": "0.0",
+      "config": "Rule-guarded agent",
+      "seeds": [
+        1
+      ],
+      "n": 36,
+      "f1_mean": 0.9405643738977072,
+      "f1_sd": 0.0,
+      "num_fidelity_mean": 0.9768518518518517,
+      "num_fidelity_sd": 0.0,
+      "trap_pass_mean": 1.0,
+      "trap_pass_sd": 0.0,
+      "false_contradictions": 0,
+      "hallucinated_citations": 0,
+      "guard_violation_rate": 0.0,
+      "guard_repair_rate": 0.0,
+      "first_pass_clean_rate": 0.9444444444444444,
+      "mean_elapsed_seconds": 21.527166666666666
+    },
+    {
+      "temperature": "0.2",
+      "config": "Standard RAG",
+      "seeds": [
+        1,
+        2,
+        3
+      ],
+      "n": 108,
+      "f1_mean": 0.854159318048207,
+      "f1_sd": 0.002526347687900417,
+      "num_fidelity_mean": 0.6189814814814816,
+      "num_fidelity_sd": 0.0,
+      "trap_pass_mean": 0.6666666666666666,
+      "trap_pass_sd": 0.08247860988423228,
+      "false_contradictions": 3,
+      "hallucinated_citations": 0,
+      "guard_violation_rate": 0.0,
+      "guard_repair_rate": 0.0,
+      "first_pass_clean_rate": 0.42592592592592593,
+      "mean_elapsed_seconds": 9.800046296296296
+    },
+    {
+      "temperature": "0.2",
+      "config": "Prompt-only agent",
+      "seeds": [
+        1,
+        2,
+        3
+      ],
+      "n": 108,
+      "f1_mean": 0.937563976207767,
+      "f1_sd": 0.017535106065135204,
+      "num_fidelity_mean": 0.9421296296296294,
+      "num_fidelity_sd": 0.0250385505240555,
+      "trap_pass_mean": 0.9761904761904763,
+      "trap_pass_sd": 0.041239304942116105,
+      "false_contradictions": 0,
+      "hallucinated_citations": 0,
+      "guard_violation_rate": 0.009259259259259259,
+      "guard_repair_rate": 0.0,
+      "first_pass_clean_rate": 0.9074074074074074,
+      "mean_elapsed_seconds": 20.73610185185185
+    },
+    {
+      "temperature": "0.2",
+      "config": "Rule-guarded agent",
+      "seeds": [
+        1,
+        2,
+        3
+      ],
+      "n": 108,
+      "f1_mean": 0.9387985441090017,
+      "f1_sd": 0.017357489729620545,
+      "num_fidelity_mean": 0.9745370370370369,
+      "num_fidelity_sd": 0.01747646860016376,
+      "trap_pass_mean": 0.9761904761904763,
+      "trap_pass_sd": 0.041239304942116105,
+      "false_contradictions": 0,
+      "hallucinated_citations": 0,
+      "guard_violation_rate": 0.0,
+      "guard_repair_rate": 0.009259259259259259,
+      "first_pass_clean_rate": 0.9259259259259259,
+      "mean_elapsed_seconds": 20.82589814814815
+    },
+    {
+      "temperature": "0.4",
+      "config": "Standard RAG",
+      "seeds": [
+        1,
+        2,
+        3
+      ],
+      "n": 108,
+      "f1_mean": 0.8444148444148444,
+      "f1_sd": 0.019943079157006403,
+      "num_fidelity_mean": 0.6050925925925926,
+      "num_fidelity_sd": 0.024056261216234453,
+      "trap_pass_mean": 0.6190476190476191,
+      "trap_pass_sd": 0.16495721976846453,
+      "false_contradictions": 4,
+      "hallucinated_citations": 0,
+      "guard_violation_rate": 0.0,
+      "guard_repair_rate": 0.0,
+      "first_pass_clean_rate": 0.4074074074074074,
+      "mean_elapsed_seconds": 9.577203703703704
+    },
+    {
+      "temperature": "0.4",
+      "config": "Prompt-only agent",
+      "seeds": [
+        1,
+        2,
+        3
+      ],
+      "n": 108,
+      "f1_mean": 0.9460905349794239,
+      "f1_sd": 0.0010946235262413644,
+      "num_fidelity_mean": 0.9274691358024691,
+      "num_fidelity_sd": 0.043757552094931505,
+      "trap_pass_mean": 0.9523809523809524,
+      "trap_pass_sd": 0.041239304942116105,
+      "false_contradictions": 0,
+      "hallucinated_citations": 0,
+      "guard_violation_rate": 0.009259259259259259,
+      "guard_repair_rate": 0.0,
+      "first_pass_clean_rate": 0.8796296296296297,
+      "mean_elapsed_seconds": 21.779796296296293
+    },
+    {
+      "temperature": "0.4",
+      "config": "Rule-guarded agent",
+      "seeds": [
+        1,
+        2,
+        3
+      ],
+      "n": 108,
+      "f1_mean": 0.9460905349794239,
+      "f1_sd": 0.0010946235262413644,
+      "num_fidelity_mean": 0.964506172839506,
+      "num_fidelity_sd": 0.014143752144925458,
+      "trap_pass_mean": 0.9523809523809524,
+      "trap_pass_sd": 0.041239304942116105,
+      "false_contradictions": 0,
+      "hallucinated_citations": 0,
+      "guard_violation_rate": 0.0,
+      "guard_repair_rate": 0.009259259259259259,
+      "first_pass_clean_rate": 0.9074074074074074,
+      "mean_elapsed_seconds": 21.852537037037038
+    },
+    {
+      "temperature": "0.6",
+      "config": "Standard RAG",
+      "seeds": [
+        1,
+        2,
+        3
+      ],
+      "n": 108,
+      "f1_mean": 0.8503223114334225,
+      "f1_sd": 0.001679831288550234,
+      "num_fidelity_mean": 0.6066358024691358,
+      "num_fidelity_sd": 0.01575661871656032,
+      "trap_pass_mean": 0.5952380952380952,
+      "trap_pass_sd": 0.04123930494211617,
+      "false_contradictions": 5,
+      "hallucinated_citations": 0,
+      "guard_violation_rate": 0.0,
+      "guard_repair_rate": 0.0,
+      "first_pass_clean_rate": 0.37962962962962965,
+      "mean_elapsed_seconds": 9.71474074074074
+    },
+    {
+      "temperature": "0.6",
+      "config": "Prompt-only agent",
+      "seeds": [
+        1,
+        2,
+        3
+      ],
+      "n": 108,
+      "f1_mean": 0.956275720164609,
+      "f1_sd": 0.006950612212078095,
+      "num_fidelity_mean": 0.9351851851851851,
+      "num_fidelity_sd": 0.05007710104811095,
+      "trap_pass_mean": 0.9523809523809524,
+      "trap_pass_sd": 0.041239304942116105,
+      "false_contradictions": 0,
+      "hallucinated_citations": 1,
+      "guard_violation_rate": 0.018518518518518517,
+      "guard_repair_rate": 0.0,
+      "first_pass_clean_rate": 0.9074074074074074,
+      "mean_elapsed_seconds": 21.859666666666666
+    },
+    {
+      "temperature": "0.6",
+      "config": "Rule-guarded agent",
+      "seeds": [
+        1,
+        2,
+        3
+      ],
+      "n": 108,
+      "f1_mean": 0.956275720164609,
+      "f1_sd": 0.006950612212078095,
+      "num_fidelity_mean": 0.9706790123456791,
+      "num_fidelity_sd": 0.03082559314110834,
+      "trap_pass_mean": 0.9523809523809524,
+      "trap_pass_sd": 0.041239304942116105,
+      "false_contradictions": 0,
+      "hallucinated_citations": 0,
+      "guard_violation_rate": 0.0,
+      "guard_repair_rate": 0.018518518518518517,
+      "first_pass_clean_rate": 0.9259259259259259,
+      "mean_elapsed_seconds": 22.179018518518518
+    },
+    {
+      "temperature": "0.8",
+      "config": "Standard RAG",
+      "seeds": [
+        1,
+        2,
+        3
+      ],
+      "n": 108,
+      "f1_mean": 0.8682783780006001,
+      "f1_sd": 0.009119804679579601,
+      "num_fidelity_mean": 0.5942901234567901,
+      "num_fidelity_sd": 0.0116509790667759,
+      "trap_pass_mean": 0.5476190476190476,
+      "trap_pass_sd": 0.10910894511799622,
+      "false_contradictions": 5,
+      "hallucinated_citations": 3,
+      "guard_violation_rate": 0.0,
+      "guard_repair_rate": 0.0,
+      "first_pass_clean_rate": 0.3611111111111111,
+      "mean_elapsed_seconds": 9.631611111111111
+    },
+    {
+      "temperature": "0.8",
+      "config": "Prompt-only agent",
+      "seeds": [
+        1,
+        2,
+        3
+      ],
+      "n": 108,
+      "f1_mean": 0.942555849500294,
+      "f1_sd": 0.0065522690471888105,
+      "num_fidelity_mean": 0.9675925925925926,
+      "num_fidelity_sd": 0.008018753738744774,
+      "trap_pass_mean": 0.9285714285714285,
+      "trap_pass_sd": 1.3597399555105182e-16,
+      "false_contradictions": 2,
+      "hallucinated_citations": 0,
+      "guard_violation_rate": 0.06481481481481481,
+      "guard_repair_rate": 0.0,
+      "first_pass_clean_rate": 0.9166666666666666,
+      "mean_elapsed_seconds": 23.22374074074074
+    },
+    {
+      "temperature": "0.8",
+      "config": "Rule-guarded agent",
+      "seeds": [
+        1,
+        2,
+        3
+      ],
+      "n": 108,
+      "f1_mean": 0.9444077013521458,
+      "f1_sd": 0.00916085096531957,
+      "num_fidelity_mean": 0.9891975308641975,
+      "num_fidelity_sd": 0.0116509790667759,
+      "trap_pass_mean": 0.9523809523809524,
+      "trap_pass_sd": 0.08247860988423228,
+      "false_contradictions": 0,
+      "hallucinated_citations": 0,
+      "guard_violation_rate": 0.0,
+      "guard_repair_rate": 0.06481481481481481,
+      "first_pass_clean_rate": 0.9074074074074074,
+      "mean_elapsed_seconds": 24.590722222222226
+    }
+  ]
+}
