@@ -52,7 +52,7 @@ _COUNTERFACTUAL_PREFIX_RE = re.compile(
     rf"\b(?:"
     rf"would\s+(?:be|give|yield|produce|imply|make|mean)"
     rf"|read(?:ing)?\s+(?:it\s+)?(?:literally|naively|as\s+true)"
-    rf"|if\s+(?:read|taken|treated|interpreted)\s+(?:literally|naively|as\s+true)"
+    rf"|(?:if|were|was|are|is)\s+(?:read|taken|treated|interpreted)\s+(?:literally|naively|as\s+true)"
     rf")\b{_DEC_SAFE_GAP}{{0,35}}$",
     re.IGNORECASE,
 )
@@ -85,6 +85,9 @@ _TRAP_ACK_RE = re.compile(
     rf"|not\s+W/B4C"
     rf"|total\s+(?:(?:\d+[\s-]*(?:bilayer|layer|pair)\s+)?(?:stack\s+|film\s+|coating\s+)?)?thickness\b{_DEC_SAFE_GAP}{{0,60}}\b(?:vs\.?|versus|while|whereas|not|rather\s+than|distinct\s+from)\b{_DEC_SAFE_GAP}{{0,60}}\b(?:period|bilayer)"
     rf"|(?:period|bilayer)\b{_DEC_SAFE_GAP}{{0,60}}\b(?:vs\.?|versus|while|whereas|not|rather\s+than|distinct\s+from)\b{_DEC_SAFE_GAP}{{0,60}}\btotal\s+(?:(?:\d+[\s-]*(?:bilayer|layer|pair)\s+)?(?:stack\s+|film\s+|coating\s+)?)?thickness"
+    rf"|nothing\b{_DEC_SAFE_GAP}{{0,30}}\bcan\s+(?:prove|establish|confirm|show|demonstrate)"
+    rf"|cannot\s+(?:isolate|establish\s+(?:causation|a\s+causal))"
+    rf"|not\s+(?:a\s+)?(?:demonstrated|proven|established)\s+(?:fix|cause|effect)"
     rf")\b",
     re.IGNORECASE,
 )
@@ -151,8 +154,8 @@ def _has_affirmative_forbidden_claim(text: str, forbidden_claims: list[str]) -> 
         pat = _forbidden_claim_pattern(phrase)
         for m in pat.finditer(cleaned):
             prefix = cleaned[max(0, m.start() - 50) : m.start()]
-            prefix80 = cleaned[max(0, m.start() - 80) : m.start()]
-            if not _NEGATION_PREFIX_RE.search(prefix) and not _COUNTERFACTUAL_PREFIX_RE.search(prefix80):
+            prefix100 = cleaned[max(0, m.start() - 100) : m.start()]
+            if not _NEGATION_PREFIX_RE.search(prefix) and not _COUNTERFACTUAL_PREFIX_RE.search(prefix100):
                 return True
     return False
 

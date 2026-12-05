@@ -388,16 +388,24 @@ def build_track_markdown(entries: list[dict[str, Any]], track_key: str, title: s
     return lines
 
 
+def _format_commit_badge(entries: list[dict[str, Any]]) -> str:
+    commits = sorted({str(e.get("commit") or "").strip() for e in entries if e.get("commit")})
+    if not commits:
+        return "unknown"
+    return " / ".join(commits)
+
+
 def render_markdown(
     entries: list[dict[str, Any]],
     temp_sweep: dict[str, Any],
     quant_ref: dict[str, Any],
     generated_at: str,
 ) -> str:
+    commits_text = _format_commit_badge(entries)
     lines = [
         "# ELN-ReasonBench-Open Leaderboard",
         "",
-        f"Deterministic benchmark results (`T = 0.0`, `seed = 1`, commit `0a44785`), generated `{generated_at}`.",
+        f"Deterministic benchmark results (`T = 0.0`, `seed = 1`, commit `{commits_text}`), generated `{generated_at}`.",
         "",
         "## Overall Leaderboard (Rule-Guarded System, 0–100)",
         "",
@@ -633,7 +641,7 @@ def render_html(payload: dict[str, Any]) -> str:
 <div class="wrap">
   <div class="topbar">
     <a class="back-link" href="../">&#8592; CSMIC Server</a>
-    <span class="meta-pill">Protocol: T = 0.0 &middot; Seed = 1 &middot; Commit 0a44785 &middot; Updated {generated_at}</span>
+    <span class="meta-pill">Protocol: T = 0.0 &middot; Seed = 1 &middot; Commit {html.escape(_format_commit_badge(payload["entries"]))} &middot; Updated {generated_at}</span>
   </div>
 
   <header>

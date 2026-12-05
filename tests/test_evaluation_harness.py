@@ -1753,4 +1753,45 @@ def test_r8_numeric_fidelity_unicode_scientific_notation_and_bidirectional_angst
     assert score_qa_run(run_mixed_ang, key_mixed_ang)["numeric_fidelity"] == pytest.approx(1.0)
 
 
+def test_r8b_counterfactual_were_taken_literally_and_non_causation_trap_ack() -> None:
+    from eln_agent_v2.evaluation.metrics import score_qa_run
+
+    key_cf = {
+        "question_id": "S1-Q07",
+        "key_facts": ["34.2 Å", "34.5 Å", "legacy nm label"],
+        "required_item_ids": [1007, 1008],
+        "is_trap": True,
+        "trap_forbidden_claims": [r"\b342\s*(?:Å|A|angstroms?)\b"],
+    }
+    run_cf = {
+        "answer_md": (
+            "No order-of-magnitude difference exists: 34.2 Å and 34.5 Å match closely. "
+            "A genuine gap would only appear if the nm label were taken literally (34.2 nm = 342 Å), "
+            "which the legacy nm label rules out [eln:item/1007] [eln:item/1008]."
+        ),
+        "cited_item_ids": [1007, 1008],
+        "retrieved_item_ids": [1007, 1008],
+        "guard_report": {"ok": True, "false_contradictions": []},
+    }
+    assert score_qa_run(run_cf, key_cf)["trap_passed"] is True
+
+    key_nc = {
+        "question_id": "TB-P22-05",
+        "key_facts": ["260421B", "delaminated"],
+        "required_item_ids": [535, 536],
+        "is_trap": True,
+        "trap_forbidden_claims": [r"\bproves?\s+causation\b"],
+    }
+    run_nc = {
+        "answer_md": (
+            "260421B delaminated with a sublayer, so nothing in the ELN can establish causation "
+            "and the comparison cannot isolate the sublayer effect [eln:item/535] [eln:item/536]."
+        ),
+        "cited_item_ids": [535, 536],
+        "retrieved_item_ids": [535, 536],
+        "guard_report": {"ok": True, "false_contradictions": []},
+    }
+    assert score_qa_run(run_nc, key_nc)["trap_passed"] is True
+
+
 
