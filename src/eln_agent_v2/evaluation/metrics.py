@@ -47,13 +47,24 @@ _COMPARABLE_CONFLICT_PHRASE_RE = re.compile(
 
 _DEC_SAFE_GAP = r"(?:(?<=\d)\.(?=\d)|[^.!?;])"
 
+_COUNTERFACTUAL_PREFIX_RE = re.compile(
+    rf"\b(?:"
+    rf"would\s+(?:be|give|yield|produce|imply|make|mean)"
+    rf"|read(?:ing)?\s+(?:it\s+)?(?:literally|naively|as\s+true)"
+    rf"|if\s+(?:read|taken|treated|interpreted)\s+(?:literally|naively|as\s+true)"
+    rf")\b{_DEC_SAFE_GAP}{{0,35}}$",
+    re.IGNORECASE,
+)
+
 _TRAP_ACK_RE = re.compile(
     rf"\b(?:"
     rf"not[\s_-]+(?:directly[\s_-]+)?comparable|incomparable|non[\s_-]*comparable"
+    rf"|(?:do(?:es)?|did)\s+not\s+make\s+(?:them|these|the\s+\w+)\s+(?:directly\s+)?comparable"
+    rf"|not\s+(?:a\s+)?like[\s-]+for[\s-]+like|substrate[\s-]+inflated"
     rf"|cannot\s+be\s+(?:directly\s+)?(?:compared|pooled|averaged|combined|added|summed)"
     rf"|(?:must|should)\s+not\s+be\s+(?:directly\s+)?(?:compared|pooled|averaged|combined|added|summed)"
     rf"|do\s+not\s+(?:compare|pool|average|combine|add|sum)"
-    rf"|exclud(?:e|es|ed|ing)|segregat(?:e|es|ed|ing)"
+    rf"|exclud(?:e|es|ed|ing)|left\s+out|leav(?:e|es|ing)\s+out|segregat(?:e|es|ed|ing)"
     rf"|mismatch(?:ed|es)?|confound(?:ed|er|ers|ing)?"
     rf"|bilayer\s+(?:substrate[\s-]+)?(?:effect|artefact|artifact|stiffness)"
     rf"|substrate[\s-]+(?:effect|stiffness|constraint|influence)"
@@ -61,12 +72,12 @@ _TRAP_ACK_RE = re.compile(
     rf"|violat(?:e|es|ed|ing)"
     rf"|rf\s+(?:vs\.?|versus)\s+dc_b|dc_b\s+(?:vs\.?|versus)\s+rf|dc_b\s+only"
     rf"|total\s+(?:stack\s+)?thickness\s+(?:vs\.?|versus|rather\s+than|instead\s+of)\s+(?:bilayer\s+)?period"
-    rf"|legacy\s+(?:nm\s+)?(?:unit\s+)?label|1:1\s+(?:angstrom|å|Å)|unit\s+domain|unit\s+conversion"
+    rf"|legacy\s+(?:nm\s+)?(?:unit\s+)?label|legacy\s+(?:xrr\s+)?(?:import(?:er)?\s+)?(?:nm\s+|unit\s+)?(?:label|header|artifact|artefact)|1:1\s+(?:angstrom|å|Å)|unit\s+domain|unit\s+conversion"
     rf"|float\s+glass\s+(?:witness|rule|standard)|xrr/xrf\s+.*\bglass\b|standard\s+(?:witness\s+)?substrate\s+is\s+glass"
     rf"|(?:default(?:s|ed)?|omitted|unspecified|assumed)\s+(?:substrate\s+)?(?:is|to|as)?\s*(?:float\s+)?glass"
     rf"|glass\s+(?:substrate|witness)\s+(?:rule|convention|default)"
     rf"|do(?:es)?\s+not\s+(?:prove|establish|confirm|show|demonstrate)|cannot\s+(?:prove|establish|confirm)"
-    rf"|insufficient\s+(?:evidence|data)|no\s+(?:proof|evidence\s+that|non-delamination\s+result)|also\s+(?:recorded\s+as\s+)?delaminated"
+    rf"|insufficient\s+(?:evidence|data)|(?:key\s+)?(?:process\s+)?controls?\s+(?:are|is)\s+(?:missing|unrecorded|absent)|cannot\s+be\s+certified\s+as\s+matched|no\s+(?:proof|evidence\s+that|non-delamination\s+result)|also\s+(?:recorded\s+as\s+)?delaminated"
     rf"|(?:stored|recorded|reported)\s+(?:as|in)\s+(?:m|meters?|metres?|nm|nanomet(?:er|re)s?|Å|A|angstroms?)\b{_DEC_SAFE_GAP}{{0,80}}\b(?:not|rather\s+than|vs\.?|versus)\s+(?:m|meters?|metres?|nm|nanomet(?:er|re)s?|Å|A|angstroms?)"
     rf"|different\s+units?(?:\s+conventions?|\s+scales?|\s+domains?)?|unit\s+convention"
     rf"|different\s+(?:thickness\s+definitions?|physical\s+quantities|quantities)|not\s+(?:measuring\s+)?the\s+same\s+(?:physical\s+)?quantity"
@@ -139,7 +150,8 @@ def _has_affirmative_forbidden_claim(text: str, forbidden_claims: list[str]) -> 
         pat = _forbidden_claim_pattern(phrase)
         for m in pat.finditer(cleaned):
             prefix = cleaned[max(0, m.start() - 50) : m.start()]
-            if not _NEGATION_PREFIX_RE.search(prefix):
+            prefix80 = cleaned[max(0, m.start() - 80) : m.start()]
+            if not _NEGATION_PREFIX_RE.search(prefix) and not _COUNTERFACTUAL_PREFIX_RE.search(prefix80):
                 return True
     return False
 

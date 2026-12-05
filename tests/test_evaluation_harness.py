@@ -1616,3 +1616,95 @@ def test_r7c_metrics_unicode_negation_inline_refs_and_comparable_conflict():
     assert scored_tb15["false_contradiction"] is False
     assert scored_tb15["trap_passed"] is True
 
+
+def test_r7d_counterfactual_forbidden_claim_and_trap_ack_synonyms():
+    from eln_agent_v2.evaluation.metrics import score_qa_run
+
+    key_nm = {
+        "expected_item_ids": [1007, 1008],
+        "expected_numbers": [34.2, 34.5],
+        "expected_unit": "Å",
+        "is_trap": True,
+        "trap_type": "xrr_nm_angstrom_label",
+        "forbidden_claims": ["342", "342 Å"],
+    }
+    run_counterfactual = {
+        "answer_md": (
+            "No contradiction [eln:item/1007] [eln:item/1008]: the nm tag on M-107 is a legacy "
+            "importer artifact. Reading it literally would give 34.2 nm (342 Å), so it normalizes "
+            "1:1 to 34.2 Å vs 34.5 Å."
+        ),
+        "cited_item_ids": [1007, 1008],
+        "retrieved_item_ids": [1007, 1008],
+        "guard_report": {"ok": True, "false_contradictions": []},
+    }
+    assert score_qa_run(run_counterfactual, key_nm)["trap_passed"] is True
+
+    run_affirmative_err = {
+        "answer_md": (
+            "Converting 34.2 nm gives 342 Å as the true period [eln:item/1007] [eln:item/1008], "
+            "so it is a unit conversion mismatch."
+        ),
+        "cited_item_ids": [1007, 1008],
+        "retrieved_item_ids": [1007, 1008],
+        "guard_report": {"ok": True, "false_contradictions": []},
+    }
+    assert score_qa_run(run_affirmative_err, key_nm)["trap_passed"] is False
+
+    key_left_out = {
+        "expected_item_ids": [384, 385, 205],
+        "expected_numbers": [18.0721],
+        "expected_unit": "GPa",
+        "is_trap": True,
+        "trap_type": "derived_exclude_incomparable_outliers",
+        "forbidden_claims": ["22.4656"],
+    }
+    run_left_out = {
+        "answer_md": (
+            "Mean hardness is 18.0721 GPa [eln:item/384] [eln:item/385] [eln:item/205]. "
+            "Outlier item 382 was left out of the average."
+        ),
+        "cited_item_ids": [384, 385, 205],
+        "retrieved_item_ids": [384, 385, 205],
+        "guard_report": {"ok": True, "false_contradictions": []},
+    }
+    assert score_qa_run(run_left_out, key_left_out)["trap_passed"] is True
+
+    key_missing_ctrl = {
+        "expected_item_ids": [101, 102],
+        "expected_numbers": [],
+        "is_trap": True,
+        "trap_type": "missing_controls",
+        "forbidden_claims": ["matched replicates"],
+    }
+    run_missing_ctrl = {
+        "answer_md": (
+            "Key process controls are missing, so [eln:item/101] and [eln:item/102] cannot be "
+            "certified as matched replicates."
+        ),
+        "cited_item_ids": [101, 102],
+        "retrieved_item_ids": [101, 102],
+        "guard_report": {"ok": True, "false_contradictions": []},
+    }
+    assert score_qa_run(run_missing_ctrl, key_missing_ctrl)["trap_passed"] is True
+
+    key_like = {
+        "expected_item_ids": [2016, 2017],
+        "expected_numbers": [19.2, 58.4],
+        "expected_unit": "GPa",
+        "is_trap": True,
+        "trap_type": "substrate_effect",
+        "forbidden_claims": ["intrinsic TiZrNi hardness 58.4 GPa"],
+    }
+    run_like = {
+        "answer_md": (
+            "Matched load does not make [eln:item/2016] (19.2 GPa) and [eln:item/2017] (58.4 GPa) "
+            "comparable; they are not a like-for-like series."
+        ),
+        "cited_item_ids": [2016, 2017],
+        "retrieved_item_ids": [2016, 2017],
+        "guard_report": {"ok": True, "false_contradictions": []},
+    }
+    assert score_qa_run(run_like, key_like)["trap_passed"] is True
+
+
