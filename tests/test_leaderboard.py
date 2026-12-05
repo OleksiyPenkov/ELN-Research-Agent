@@ -93,20 +93,22 @@ def test_overall_score_calculation_and_rendering():
         "total_false_contradictions": 0,
         "total_hallucinated_citations": 0,
         "first_pass_clean_rate": 0.90,
-        "mean_elapsed_seconds": 120.0,
+        "mean_elapsed_seconds": 30.0,
     }
     disc = {
         "count": 4,
         "mean_accepted": 1.5,
         "mean_rejected": 1.5,
         "total_leakage_violations": 0,
+        "mean_elapsed_seconds": 150.0,
     }
     assert build_site.compute_integrity(perfect) == pytest.approx(1.0)
-    assert build_site.compute_speed_score(0.0) == pytest.approx(1.0)
-    assert build_site.compute_speed_score(120.0) == pytest.approx(0.5)
+    assert build_site.compute_speed_score(0.0, 15.0) == pytest.approx(1.0)
+    assert build_site.compute_speed_score(30.0, 15.0) == pytest.approx(0.5)
+    assert build_site.compute_total_speed_score(perfect, disc, "track_a") == pytest.approx(0.5)
     assert build_site.compute_discovery_yield(disc) == pytest.approx(0.5)
-    assert build_site.compute_qa_score(perfect) == pytest.approx(92.0)
-    assert build_site.compute_total_track_score(perfect, disc) == pytest.approx(82.5)
+    assert build_site.compute_qa_score(perfect, "track_a") == pytest.approx(92.0)
+    assert build_site.compute_total_track_score(perfect, disc, "track_a") == pytest.approx(82.5)
 
     hallucinating = {
         "count": 36,

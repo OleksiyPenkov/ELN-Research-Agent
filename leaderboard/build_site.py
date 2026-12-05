@@ -181,11 +181,39 @@ def compute_first_pass_clean(metrics: dict[str, Any]) -> float:
     return float(metrics["mean_numeric_fidelity"]) * float(metrics["trap_pass_rate"]) * compute_integrity(metrics)
 
 
-def compute_speed_score(mean_elapsed_seconds: float | int | None) -> float | None:
+def compute_speed_score(mean_elapsed_seconds: float | int | None, ref_seconds: float = 15.0) -> float | None:
     if mean_elapsed_seconds is None or isinstance(mean_elapsed_seconds, bool):
         return None
     t = max(0.0, float(mean_elapsed_seconds))
-    return 1.0 / (1.0 + t / 120.0)
+    if t <= 0.0:
+        return 1.0
+    return min(1.0, float(ref_seconds) / t)
+
+
+SPEED_REF_SECONDS: dict[tuple[str, str], float] = {
+    ("track_a", "qa"): 15.0,
+    ("track_b", "qa"): 45.0,
+    ("track_a", "discovery"): 75.0,
+    ("track_b", "discovery"): 155.0,
+}
+
+
+def compute_total_speed_score(
+    qa_metrics: dict[str, Any] | None,
+    disc_metrics: dict[str, Any] | None,
+    track_key: str = "track_a",
+) -> float | None:
+    qa_spd = compute_speed_score(
+        qa_metrics.get("mean_elapsed_seconds") if qa_metrics else None,
+        SPEED_REF_SECONDS[(track_key, "qa")],
+    )
+    disc_spd = compute_speed_score(
+        disc_metrics.get("mean_elapsed_seconds") if disc_metrics else None,
+        SPEED_REF_SECONDS[(track_key, "discovery")],
+    )
+    if qa_spd is not None and disc_spd is not None:
+        return 0.75 * qa_spd + 0.25 * disc_spd
+    return qa_spd if qa_spd is not None else disc_spd
 
 
 def compute_discovery_yield(disc_metrics: dict[str, Any] | None) -> float | None:
@@ -204,7 +232,7 @@ def compute_quality_score(metrics: dict[str, Any]) -> float:
     ) / 4.0
 
 
-def compute_qa_score(metrics: dict[str, Any] | None) -> float | None:
+def compute_qa_score(metrics: dict[str, Any] | None, track_key: str = "track_a") -> float | None:
     if not metrics:
         return None
     integrity = compute_integrity(metrics)
@@ -216,19 +244,20 @@ def compute_qa_score(metrics: dict[str, Any] | None) -> float | None:
         + 20.0 * integrity
         + 10.0 * fp
     )
-    speed = compute_speed_score(metrics.get("mean_elapsed_seconds"))
+    speed = compute_speed_score(metrics.get("mean_elapsed_seconds"), SPEED_REF_SECONDS[(track_key, "qa")])
     if speed is None:
         return base90 / 0.90
     return base90 + 10.0 * speed
 
 
-def compute_track_score(metrics: dict[str, Any] | None) -> float | None:
-    return compute_qa_score(metrics)
+def compute_track_score(metrics: dict[str, Any] | None, track_key: str = "track_a") -> float | None:
+    return compute_qa_score(metrics, track_key)
 
 
 def compute_total_track_score(
     qa_metrics: dict[str, Any] | None,
     disc_metrics: dict[str, Any] | None,
+    track_key: str = "track_a",
 ) -> float | None:
     if not qa_metrics or not disc_metrics:
         return None
@@ -245,7 +274,7 @@ def compute_total_track_score(
         + 10.0 * fp
         + 20.0 * disc_yield
     )
-    speed = compute_speed_score(qa_metrics.get("mean_elapsed_seconds"))
+    speed = compute_total_speed_score(qa_metrics, disc_metrics, track_key)
     if speed is None:
         return base90 / 0.90
     return base90 + 10.0 * speed
@@ -256,8 +285,8 @@ def compute_entry_overall_score(entry: dict[str, Any]) -> float | None:
     ta_rg_disc = (entry["tracks"]["track_a"]["discovery"].get("arms") or {}).get("Rule-guarded agent")
     tb_rg_qa = (entry["tracks"]["track_b"]["qa"].get("arms") or {}).get("Rule-guarded agent")
     tb_rg_disc = (entry["tracks"]["track_b"]["discovery"].get("arms") or {}).get("Rule-guarded agent")
-    ta_s = compute_total_track_score(ta_rg_qa, ta_rg_disc)
-    tb_s = compute_total_track_score(tb_rg_qa, tb_rg_disc)
+    ta_s = compute_total_track_score(ta_rg_qa, ta_rg_disc, "track_a")
+    tb_s = compute_total_track_score(tb_rg_qa, tb_rg_disc, "track_b")
     if ta_s is not None and tb_s is not None:
         return (ta_s + tb_s) / 2.0
     return tb_s if tb_s is not None else ta_s
@@ -270,8 +299,8 @@ def sort_key_entry(entry: dict[str, Any]) -> tuple[int, float, float, float, str
     tb_disc = entry["tracks"]["track_b"]["discovery"].get("arms") or {}
     ta_qa = entry["tracks"]["track_a"]["qa"].get("arms") or {}
     ta_disc = entry["tracks"]["track_a"]["discovery"].get("arms") or {}
-    tb_s = compute_total_track_score(tb_qa.get("Rule-guarded agent"), tb_disc.get("Rule-guarded agent"))
-    ta_s = compute_total_track_score(ta_qa.get("Rule-guarded agent"), ta_disc.get("Rule-guarded agent"))
+    tb_s = compute_total_track_score(tb_qa.get("Rule-guarded agent"), tb_disc.get("Rule-guarded agent"), "track_b")
+    ta_s = compute_total_track_score(ta_qa.get("Rule-guarded agent"), ta_disc.get("Rule-guarded agent"), "track_a")
     return (
         is_complete,
         -(ov if ov is not None else -1.0),
@@ -320,6 +349,7 @@ def build_track_markdown(entries: list[dict[str, Any]], track_key: str, title: s
                 compute_total_track_score(
                     (e["tracks"][track_key]["qa"].get("arms") or {}).get("Rule-guarded agent"),
                     (e["tracks"][track_key]["discovery"].get("arms") or {}).get("Rule-guarded agent"),
+                    track_key,
                 )
                 or -1.0
             ),
@@ -335,8 +365,8 @@ def build_track_markdown(entries: list[dict[str, Any]], track_key: str, title: s
         rg_qa = qa_arms.get("Rule-guarded agent")
         rg_disc = disc_arms.get("Rule-guarded agent")
         status_label = "Complete" if entry["status"] == "complete" else "Running"
-        tot_str = fmt_dec(compute_total_track_score(rg_qa, rg_disc), 1)
-        qa_str = fmt_dec(compute_qa_score(rg_qa), 1)
+        tot_str = fmt_dec(compute_total_track_score(rg_qa, rg_disc, track_key), 1)
+        qa_str = fmt_dec(compute_qa_score(rg_qa, track_key), 1)
         fp_str = fmt_pct(compute_first_pass_clean(rg_qa)) if rg_qa else "—"
         trap = fmt_pct(rg_qa["trap_pass_rate"]) if rg_qa else "—"
         f1 = fmt_dec(rg_qa["mean_f1"]) if rg_qa else "—"
@@ -371,8 +401,8 @@ def render_markdown(
         "",
         "## Overall Leaderboard (Rule-Guarded System, 0–100)",
         "",
-        "- **Total Score (7-pillar, 0–100):** `15*F1 + 15*Num. Fidelity + 15*Trap Pass + 15*Integrity + 10*First-Pass Clean + 20*Guarded Discovery + 10*Speed`, where `Integrity = max(0, 1 - (FC + Halluc. Cit.) / n)`, `Guarded Discovery = min(1, mean_accepted / 3.0)`, and `Speed = 1 / (1 + t / 120 s)`. Combined Overall Score averages Track A and Track B when both are complete.",
-        "- **QA Score (6-pillar, 0–100):** `20*F1 + 20*Num. Fidelity + 20*Trap Pass + 20*Integrity + 10*First-Pass Clean + 10*Speed` (used for cross-configuration `ReAct tool agent` vs. `Rule-guarded agent` comparison).",
+        "- **Total Score (7-pillar, 0–100):** `15*F1 + 15*Num. Fidelity + 15*Trap Pass + 15*Integrity + 10*First-Pass Clean + 20*Guarded Discovery + 10*Speed`, where `Integrity = max(0, 1 - (FC + Halluc. Cit.) / n)`, `Guarded Discovery = min(1, mean_accepted / 3.0)`, and `Speed = 0.75*min(1, ref_qa / t_qa) + 0.25*min(1, ref_disc / t_disc)` (`ref_qa = 15 s` TA / `45 s` TB, `ref_disc = 75 s` TA / `155 s` TB). Combined Overall Score averages Track A and Track B when both are complete.",
+        "- **QA Score (6-pillar, 0–100):** `20*F1 + 20*Num. Fidelity + 20*Trap Pass + 20*Integrity + 10*First-Pass Clean + 10*Speed_QA` (used for cross-configuration `ReAct tool agent` vs. `Rule-guarded agent` comparison).",
         "",
         "| Rank | Model | Params (Tot / Act) | Quant & Size | Status | Overall Score | Track A Score | Track B Score | ReAct -> Guarded QA | First-Pass Clean (TA / TB) | Disc. Acc. (TA / TB) | Time / task (TA / TB) |",
         "|---:|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|",
@@ -386,8 +416,8 @@ def render_markdown(
         tb_rg = (entry["tracks"]["track_b"]["qa"].get("arms") or {}).get("Rule-guarded agent")
         ta_d = (entry["tracks"]["track_a"]["discovery"].get("arms") or {}).get("Rule-guarded agent")
         tb_d = (entry["tracks"]["track_b"]["discovery"].get("arms") or {}).get("Rule-guarded agent")
-        ta_s = compute_total_track_score(ta_rg, ta_d)
-        tb_s = compute_total_track_score(tb_rg, tb_d)
+        ta_s = compute_total_track_score(ta_rg, ta_d, "track_a")
+        tb_s = compute_total_track_score(tb_rg, tb_d, "track_b")
         ov_s = compute_entry_overall_score(entry)
         re_qa = entry.get("react_qa_score")
         rg_qa_s = entry.get("guarded_qa_score")
@@ -421,7 +451,7 @@ def render_markdown(
                 m = qa_arms[cfg]
                 lines.append(
                     f"| {entry['model_name']} | {tlabel} | {cfg} | {m['count']} | "
-                    f"{fmt_dec(compute_track_score(m), 1)} | {fmt_pct(compute_integrity(m))} | "
+                    f"{fmt_dec(compute_track_score(m, tkey), 1)} | {fmt_pct(compute_integrity(m))} | "
                     f"{fmt_dec(m['mean_recall'])} | {fmt_dec(m['mean_precision'])} | {fmt_dec(m['mean_f1'])} | "
                     f"{fmt_dec(m['mean_numeric_fidelity'])} | {fmt_pct(m['trap_pass_rate'])} | "
                     f"{m['total_false_contradictions']} | {m['total_hallucinated_citations']} | "
@@ -626,8 +656,8 @@ def render_html(payload: dict[str, Any]) -> str:
     <h2>Overall leaderboard</h2>
     <p class="desc">Combined 0–100 total score ranking under the Rule-guarded system across Track A (open synthetic ELN) and Track B (held-out real-lab ELN), paired with unassisted ReAct tool agent comparison. Click any row to inspect per-track metrics and SHA-256 provenance.</p>
     <div class="formula-box">
-      <strong>Total Score (7-pillar, 0–100):</strong> <code>Total Score = 15&middot;F1 + 15&middot;Numeric Fidelity + 15&middot;Trap Pass + 15&middot;Integrity + 10&middot;First-Pass Clean + 20&middot;Guarded Discovery + 10&middot;Speed</code>, where <code>Integrity = max(0, 1 &minus; (FC + Hallucinations) / n)</code>, <code>Guarded Discovery = min(1, mean_accepted / 3.0)</code>, and <code>Speed = 1 / (1 + t / 120 s)</code>.<br>
-      <strong>QA Score (6-pillar, 0–100):</strong> <code>QA Score = 20&middot;F1 + 20&middot;Numeric Fidelity + 20&middot;Trap Pass + 20&middot;Integrity + 10&middot;First-Pass Clean + 10&middot;Speed</code> (cross-configuration comparison).
+      <strong>Total Score (7-pillar, 0–100):</strong> <code>Total Score = 15&middot;F1 + 15&middot;Numeric Fidelity + 15&middot;Trap Pass + 15&middot;Integrity + 10&middot;First-Pass Clean + 20&middot;Guarded Discovery + 10&middot;Speed</code>, where <code>Integrity = max(0, 1 &minus; (FC + Hallucinations) / n)</code>, <code>Guarded Discovery = min(1, mean_accepted / 3.0)</code>, and <code>Speed = 0.75&middot;min(1, ref_qa / t_qa) + 0.25&middot;min(1, ref_disc / t_disc)</code> (<code>15 s / 75 s</code> TA, <code>45 s / 155 s</code> TB).<br>
+      <strong>QA Score (6-pillar, 0–100):</strong> <code>QA Score = 20&middot;F1 + 20&middot;Numeric Fidelity + 20&middot;Trap Pass + 20&middot;Integrity + 10&middot;First-Pass Clean + 10&middot;Speed_QA</code> (cross-configuration comparison).
     </div>
     <div class="controls">
       <label for="overview-scope">Scope:</label>
@@ -661,7 +691,7 @@ def render_html(payload: dict[str, Any]) -> str:
 
   <section id="tab-ablation" class="panel">
     <h2>Configuration ablation</h2>
-    <p class="desc">Comparison across the six functional configurations on 4-pillar Overall Score (0–100) and QA F1.</p>
+    <p class="desc">Comparison across the six functional configurations on 6-pillar QA Score (0–100) and QA F1.</p>
     <div class="controls">
       <label for="ablation-track">Track:</label>
       <select id="ablation-track">
@@ -685,7 +715,7 @@ def render_html(payload: dict[str, Any]) -> str:
     <div class="controls">
       <label for="temp-metric">Metric:</label>
       <select id="temp-metric">
-        <option value="overall_score">4-pillar Score (0–100)</option>
+        <option value="overall_score">6-pillar QA Score (0–100)</option>
         <option value="trap_pass_mean">Trap Pass (0–1)</option>
         <option value="f1_mean">QA F1 (0–1)</option>
       </select>
@@ -771,7 +801,8 @@ python -m pytest tests/test_repo_hygiene.py tests/test_leaderboard.py -q</pre>
         const intPts = 15.0 * Number(taQa.integrity_rate || 0);
         const fpPts = 10.0 * Number(taQa.first_pass_clean_rate || 0);
         const discPts = 20.0 * Number(taDisc.discovery_yield || 0);
-        const spdPts = 10.0 * Number(taQa.speed_score || 0);
+        const spdVal = entry.tracks.track_a.total_speed_score !== undefined && entry.tracks.track_a.total_speed_score !== null ? entry.tracks.track_a.total_speed_score : taQa.speed_score;
+        const spdPts = 10.0 * Number(spdVal || 0);
         const total = f1Pts + numPts + trapPts + intPts + fpPts + discPts + spdPts;
         const qual = (f1Pts + numPts + trapPts + intPts + fpPts + discPts) / 0.90;
         items.push({{ entry: entry, f1Pts: f1Pts, numPts: numPts, trapPts: trapPts, intPts: intPts, fpPts: fpPts, discPts: discPts, spdPts: spdPts, total: total, qual: qual, timeS: Number(taQa.mean_elapsed_seconds || 0), discAcc: Number(taDisc.mean_accepted || 0) }});
@@ -782,7 +813,8 @@ python -m pytest tests/test_repo_hygiene.py tests/test_leaderboard.py -q</pre>
         const intPts = 15.0 * Number(tbQa.integrity_rate || 0);
         const fpPts = 10.0 * Number(tbQa.first_pass_clean_rate || 0);
         const discPts = 20.0 * Number(tbDisc.discovery_yield || 0);
-        const spdPts = 10.0 * Number(tbQa.speed_score || 0);
+        const spdVal = entry.tracks.track_b.total_speed_score !== undefined && entry.tracks.track_b.total_speed_score !== null ? entry.tracks.track_b.total_speed_score : tbQa.speed_score;
+        const spdPts = 10.0 * Number(spdVal || 0);
         const total = f1Pts + numPts + trapPts + intPts + fpPts + discPts + spdPts;
         const qual = (f1Pts + numPts + trapPts + intPts + fpPts + discPts) / 0.90;
         items.push({{ entry: entry, f1Pts: f1Pts, numPts: numPts, trapPts: trapPts, intPts: intPts, fpPts: fpPts, discPts: discPts, spdPts: spdPts, total: total, qual: qual, timeS: Number(tbQa.mean_elapsed_seconds || 0), discAcc: Number(tbDisc.mean_accepted || 0) }});
@@ -793,7 +825,9 @@ python -m pytest tests/test_repo_hygiene.py tests/test_leaderboard.py -q</pre>
         const intPts = 15.0 * 0.5 * (Number(taQa.integrity_rate || 0) + Number(tbQa.integrity_rate || 0));
         const fpPts = 10.0 * 0.5 * (Number(taQa.first_pass_clean_rate || 0) + Number(tbQa.first_pass_clean_rate || 0));
         const discPts = 20.0 * 0.5 * (Number(taDisc.discovery_yield || 0) + Number(tbDisc.discovery_yield || 0));
-        const spdPts = 10.0 * 0.5 * (Number(taQa.speed_score || 0) + Number(tbQa.speed_score || 0));
+        const taSpd = entry.tracks.track_a.total_speed_score !== undefined && entry.tracks.track_a.total_speed_score !== null ? entry.tracks.track_a.total_speed_score : taQa.speed_score;
+        const tbSpd = entry.tracks.track_b.total_speed_score !== undefined && entry.tracks.track_b.total_speed_score !== null ? entry.tracks.track_b.total_speed_score : tbQa.speed_score;
+        const spdPts = 10.0 * 0.5 * (Number(taSpd || 0) + Number(tbSpd || 0));
         const total = f1Pts + numPts + trapPts + intPts + fpPts + discPts + spdPts;
         const qual = (f1Pts + numPts + trapPts + intPts + fpPts + discPts) / 0.90;
         const timeS = 0.5 * (Number(taQa.mean_elapsed_seconds || 0) + Number(tbQa.mean_elapsed_seconds || 0));
@@ -885,7 +919,7 @@ python -m pytest tests/test_repo_hygiene.py tests/test_leaderboard.py -q</pre>
         {{ key: "intPts", label: "Integrity (15)", color: "#00d1b2" }},
         {{ key: "fpPts", label: "First-Pass Clean (10)", color: "#a78bfa" }},
         {{ key: "discPts", label: "Guarded Discovery (20)", color: "#ff7b72" }},
-        {{ key: "spdPts", label: "Speed 120 s ref (10)", color: "#f5b749" }}
+        {{ key: "spdPts", label: "Speed throughput (10)", color: "#f5b749" }}
       ];
 
       let svg = '<svg viewBox="0 0 ' + w + " " + h + '" width="' + w + '" height="' + h + '" xmlns="http://www.w3.org/2000/svg">';
@@ -1270,7 +1304,7 @@ python -m pytest tests/test_repo_hygiene.py tests/test_leaderboard.py -q</pre>
     }});
     svg += "</svg>";
 
-    const legendLbl = isScore ? " (4-pillar Score)" : (metricKey === "trap_pass_mean" ? " (Trap Pass)" : " (QA F1)");
+    const legendLbl = isScore ? " (6-pillar QA Score)" : (metricKey === "trap_pass_mean" ? " (Trap Pass)" : " (QA F1)");
     let legend = '<div class="legend">';
     cfgs.forEach(function(cfg) {{
       legend += '<span><i class="swatch" style="background:' + cfgColors[cfg] + '"></i>' + esc(cfg) + legendLbl + "</span>";
@@ -1383,8 +1417,8 @@ def build_all() -> None:
                         metrics["integrity_rate"] = compute_integrity(metrics)
                         metrics["first_pass_clean_rate"] = compute_first_pass_clean(metrics)
                         metrics["quality_score"] = compute_quality_score(metrics)
-                        metrics["speed_score"] = compute_speed_score(metrics.get("mean_elapsed_seconds"))
-                        qa_s = compute_qa_score(metrics)
+                        metrics["speed_score"] = compute_speed_score(metrics.get("mean_elapsed_seconds"), SPEED_REF_SECONDS[(tkey, "qa")])
+                        qa_s = compute_qa_score(metrics, tkey)
                         metrics["qa_score"] = qa_s
                         metrics["overall_score"] = qa_s
             disc = entry["tracks"][tkey]["discovery"]
@@ -1395,9 +1429,10 @@ def build_all() -> None:
             rg_qa = (qa.get("arms") or {}).get("Rule-guarded agent")
             rg_disc = (disc.get("arms") or {}).get("Rule-guarded agent")
             re_qa = (qa.get("arms") or {}).get("ReAct tool agent")
-            entry["tracks"][tkey]["total_score"] = compute_total_track_score(rg_qa, rg_disc)
-            entry["tracks"][tkey]["guarded_qa_score"] = compute_qa_score(rg_qa)
-            entry["tracks"][tkey]["react_qa_score"] = compute_qa_score(re_qa)
+            entry["tracks"][tkey]["total_speed_score"] = compute_total_speed_score(rg_qa, rg_disc, tkey)
+            entry["tracks"][tkey]["total_score"] = compute_total_track_score(rg_qa, rg_disc, tkey)
+            entry["tracks"][tkey]["guarded_qa_score"] = compute_qa_score(rg_qa, tkey)
+            entry["tracks"][tkey]["react_qa_score"] = compute_qa_score(re_qa, tkey)
 
         ta_tr = entry["tracks"]["track_a"]
         tb_tr = entry["tracks"]["track_b"]
@@ -1437,7 +1472,7 @@ def build_all() -> None:
             else max(0.0, 1.0 - float(row.get("guard_violation_rate", 0.0)))
         )
         quality = (float(row["f1_mean"]) + float(row["num_fidelity_mean"]) + float(row["trap_pass_mean"]) + integrity) / 4.0
-        speed = compute_speed_score(row.get("mean_elapsed_seconds"))
+        speed = compute_speed_score(row.get("mean_elapsed_seconds"), SPEED_REF_SECONDS[("track_a", "qa")])
         base90 = (
             20.0 * float(row["f1_mean"])
             + 20.0 * float(row["num_fidelity_mean"])

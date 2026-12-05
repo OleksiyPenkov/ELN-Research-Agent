@@ -4,105 +4,105 @@ Deterministic benchmark results (`T = 0.0`, `seed = 1`, commit `0a44785`), gener
 
 ## Overall Leaderboard (Rule-Guarded System, 0–100)
 
-- **Total Score (7-pillar, 0–100):** `15*F1 + 15*Num. Fidelity + 15*Trap Pass + 15*Integrity + 10*First-Pass Clean + 20*Guarded Discovery + 10*Speed`, where `Integrity = max(0, 1 - (FC + Halluc. Cit.) / n)`, `Guarded Discovery = min(1, mean_accepted / 3.0)`, and `Speed = 1 / (1 + t / 120 s)`. Combined Overall Score averages Track A and Track B when both are complete.
-- **QA Score (6-pillar, 0–100):** `20*F1 + 20*Num. Fidelity + 20*Trap Pass + 20*Integrity + 10*First-Pass Clean + 10*Speed` (used for cross-configuration `ReAct tool agent` vs. `Rule-guarded agent` comparison).
+- **Total Score (7-pillar, 0–100):** `15*F1 + 15*Num. Fidelity + 15*Trap Pass + 15*Integrity + 10*First-Pass Clean + 20*Guarded Discovery + 10*Speed`, where `Integrity = max(0, 1 - (FC + Halluc. Cit.) / n)`, `Guarded Discovery = min(1, mean_accepted / 3.0)`, and `Speed = 0.75*min(1, ref_qa / t_qa) + 0.25*min(1, ref_disc / t_disc)` (`ref_qa = 15 s` TA / `45 s` TB, `ref_disc = 75 s` TA / `155 s` TB). Combined Overall Score averages Track A and Track B when both are complete.
+- **QA Score (6-pillar, 0–100):** `20*F1 + 20*Num. Fidelity + 20*Trap Pass + 20*Integrity + 10*First-Pass Clean + 10*Speed_QA` (used for cross-configuration `ReAct tool agent` vs. `Rule-guarded agent` comparison).
 
 | Rank | Model | Params (Tot / Act) | Quant & Size | Status | Overall Score | Track A Score | Track B Score | ReAct -> Guarded QA | First-Pass Clean (TA / TB) | Disc. Acc. (TA / TB) | Time / task (TA / TB) |
 |---:|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|
-| 1 | Qwen 3.8 IQ3_XXS | 122B / 3.0B | IQ3_XXS (44.47 GB pack (75.84 GB GGUF)) | Complete | 86.5 | 91.2 | 81.8 | 59.5 -> 92.2 | 91.7% / 70.8% | 2.38 / 1.75 | 40.5 s / 100.4 s |
-| 2 | Inkling 2 Mini SQ-10 | 26.4B / 3.4B (5.4B looped) | SQ-10 (10.47 GB (9.75 GiB)) | Complete | 83.3 | 90.9 | 75.8 | 83.8 -> 92.2 | 94.4% / 66.7% | 2.12 / 1.00 | 21.5 s / 89.0 s |
-| 3 | Inkling 2 Mini SQ-15 | 26.4B / 3.4B (5.4B looped) | SQ-15 (14.35 GB (13.36 GiB)) | Complete | 82.2 | 89.1 | 75.4 | 82.8 -> 92.4 | 91.7% / 70.8% | 2.00 / 0.75 | 27.8 s / 94.8 s |
-| 4 | DeepSeek-V4.1-Flash | Cloud MoE / Cloud API | High thinking (0 GB local (API)) | Complete | 80.9 | 89.0 | 72.8 | 51.3 -> 92.7 | 83.3% / 75.0% | 2.00 / 0.25 | 17.0 s / 71.0 s |
-| 5 | Qwen 4 35B-A3B UD-Q4_K_XL | 35B / 3.0B | UD-Q4_K_XL (37.21 GB runtime (38.1 GB download)) | Complete | 80.0 | 85.0 | 74.9 | 71.0 -> 92.6 | 77.8% / 70.8% | 1.50 / 0.50 | 14.0 s / 44.2 s |
+| 1 | Qwen 3.8 IQ3_XXS | 122B / 3.0B | IQ3_XXS (44.47 GB pack (75.84 GB GGUF)) | Complete | 84.8 | 88.3 | 81.2 | 56.9 -> 89.8 | 91.7% / 70.8% | 2.38 / 1.75 | 40.5 s / 100.4 s |
+| 2 | Inkling 2 Mini SQ-10 | 26.4B / 3.4B (5.4B looped) | SQ-10 (10.47 GB (9.75 GiB)) | Complete | 82.4 | 89.1 | 75.7 | 85.1 -> 91.1 | 94.4% / 66.7% | 2.12 / 1.00 | 21.5 s / 89.0 s |
+| 3 | Qwen 4 35B-A3B UD-Q4_K_XL | 35B / 3.0B | UD-Q4_K_XL (37.21 GB runtime (38.1 GB download)) | Complete | 81.8 | 86.1 | 77.6 | 72.4 -> 94.4 | 77.8% / 70.8% | 1.50 / 0.50 | 14.0 s / 44.2 s |
+| 4 | DeepSeek-V4.1-Flash | Cloud MoE / Cloud API | High thinking (0 GB local (API)) | Complete | 81.3 | 89.4 | 73.3 | 49.1 -> 92.8 | 83.3% / 75.0% | 2.00 / 0.25 | 17.0 s / 71.0 s |
+| 5 | Inkling 2 Mini SQ-15 | 26.4B / 3.4B (5.4B looped) | SQ-15 (14.35 GB (13.36 GiB)) | Complete | 80.5 | 86.2 | 74.8 | 83.8 -> 90.7 | 91.7% / 70.8% | 2.00 / 0.75 | 27.8 s / 94.8 s |
 
 ## Track B — Held-out Real-Lab ELN (24-Question Primary Subset & 4 Discovery Targets)
 
 | Model | Status | Total Score | QA Score | First-Pass Clean | Trap Pass | QA F1 | Time / task | Discovery Accepted | Discovery Rejected | Leaks |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Qwen 3.8 IQ3_XXS | Complete | 81.8 | 89.4 | 70.8% | 100.0% | 0.941 | 100.4 s | 1.75 | 1.25 | 0 |
-| Inkling 2 Mini SQ-10 | Complete | 75.8 | 88.1 | 66.7% | 100.0% | 0.874 | 89.0 s | 1.00 | 2.00 | 0 |
-| Inkling 2 Mini SQ-15 | Complete | 75.4 | 89.6 | 70.8% | 100.0% | 0.912 | 94.8 s | 0.75 | 2.25 | 0 |
-| Qwen 4 35B-A3B UD-Q4_K_XL | Complete | 74.9 | 90.7 | 70.8% | 100.0% | 0.878 | 44.2 s | 0.50 | 2.50 | 0 |
-| DeepSeek-V4.1-Flash | Complete | 72.8 | 90.2 | 75.0% | 100.0% | 0.884 | 71.0 s | 0.25 | 2.75 | 0 |
+| Qwen 3.8 IQ3_XXS | Complete | 81.2 | 88.4 | 70.8% | 100.0% | 0.941 | 100.4 s | 1.75 | 1.25 | 0 |
+| Qwen 4 35B-A3B UD-Q4_K_XL | Complete | 77.6 | 93.4 | 70.8% | 100.0% | 0.878 | 44.2 s | 0.50 | 2.50 | 0 |
+| Inkling 2 Mini SQ-10 | Complete | 75.7 | 87.4 | 66.7% | 100.0% | 0.874 | 89.0 s | 1.00 | 2.00 | 0 |
+| Inkling 2 Mini SQ-15 | Complete | 74.8 | 88.8 | 70.8% | 100.0% | 0.912 | 94.8 s | 0.75 | 2.25 | 0 |
+| DeepSeek-V4.1-Flash | Complete | 73.3 | 90.2 | 75.0% | 100.0% | 0.884 | 71.0 s | 0.25 | 2.75 | 0 |
 
 ## Track A — Open Synthetic ELN (36 Questions & 8 Discovery Targets)
 
 | Model | Status | Total Score | QA Score | First-Pass Clean | Trap Pass | QA F1 | Time / task | Discovery Accepted | Discovery Rejected | Leaks |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Qwen 3.8 IQ3_XXS | Complete | 91.2 | 94.9 | 91.7% | 100.0% | 0.959 | 40.5 s | 2.38 | 0.62 | 0 |
-| Inkling 2 Mini SQ-10 | Complete | 90.9 | 96.3 | 94.4% | 100.0% | 0.941 | 21.5 s | 2.12 | 0.88 | 0 |
-| Inkling 2 Mini SQ-15 | Complete | 89.1 | 95.2 | 91.7% | 100.0% | 0.949 | 27.8 s | 2.00 | 1.00 | 0 |
-| DeepSeek-V4.1-Flash | Complete | 89.0 | 95.3 | 83.3% | 100.0% | 0.950 | 17.0 s | 2.00 | 1.00 | 0 |
-| Qwen 4 35B-A3B UD-Q4_K_XL | Complete | 85.0 | 94.4 | 77.8% | 100.0% | 0.911 | 14.0 s | 1.50 | 1.50 | 0 |
+| DeepSeek-V4.1-Flash | Complete | 89.4 | 95.3 | 83.3% | 100.0% | 0.950 | 17.0 s | 2.00 | 1.00 | 0 |
+| Inkling 2 Mini SQ-10 | Complete | 89.1 | 94.8 | 94.4% | 100.0% | 0.941 | 21.5 s | 2.12 | 0.88 | 0 |
+| Qwen 3.8 IQ3_XXS | Complete | 88.3 | 91.2 | 91.7% | 100.0% | 0.959 | 40.5 s | 2.38 | 0.62 | 0 |
+| Inkling 2 Mini SQ-15 | Complete | 86.2 | 92.5 | 91.7% | 100.0% | 0.949 | 27.8 s | 2.00 | 1.00 | 0 |
+| Qwen 4 35B-A3B UD-Q4_K_XL | Complete | 86.1 | 95.5 | 77.8% | 100.0% | 0.911 | 14.0 s | 1.50 | 1.50 | 0 |
 
 ## Configuration Ablation (Track B & Track A QA)
 
 | Model | Track | Config | n | Score | Integrity | Recall | Precision | F1 | Num. Fidelity | Trap Pass | FC | Halluc. Cit. | Time / task |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Qwen 3.8 IQ3_XXS | Track B | Standard RAG | 24 | 72.5 | 100.0% | 0.735 | 0.788 | 0.712 | 0.692 | 62.5% | 0 | 0 | 26.9 s |
-| Qwen 3.8 IQ3_XXS | Track B | ReAct tool agent | 24 | 69.3 | 79.2% | 0.917 | 0.580 | 0.652 | 0.914 | 50.0% | 3 | 2 | 99.7 s |
-| Qwen 3.8 IQ3_XXS | Track B | Prompt-only agent | 24 | 84.6 | 100.0% | 0.972 | 0.913 | 0.924 | 0.928 | 75.0% | 0 | 0 | 97.5 s |
-| Qwen 3.8 IQ3_XXS | Track B | Rule-guarded agent | 24 | 89.4 | 100.0% | 0.947 | 0.959 | 0.941 | 0.901 | 100.0% | 0 | 0 | 100.4 s |
-| Qwen 3.8 IQ3_XXS | Track A | Standard RAG | 36 | 72.8 | 97.2% | 0.944 | 0.826 | 0.860 | 0.550 | 64.3% | 1 | 0 | 23.4 s |
-| Qwen 3.8 IQ3_XXS | Track A | ReAct tool agent | 36 | 49.7 | 0.0% | 0.965 | 0.612 | 0.707 | 1.000 | 21.4% | 10 | 28 | 64.5 s |
-| Qwen 3.8 IQ3_XXS | Track A | Prompt-only agent | 36 | 94.9 | 100.0% | 0.984 | 0.950 | 0.959 | 0.956 | 100.0% | 0 | 0 | 42.0 s |
-| Qwen 3.8 IQ3_XXS | Track A | Rule-guarded agent | 36 | 94.9 | 100.0% | 0.984 | 0.950 | 0.959 | 0.956 | 100.0% | 0 | 0 | 40.5 s |
-| Inkling 2 Mini SQ-10 | Track B | Standard RAG | 24 | 64.9 | 83.3% | 0.789 | 0.731 | 0.708 | 0.646 | 50.0% | 1 | 3 | 12.3 s |
-| Inkling 2 Mini SQ-10 | Track B | ReAct tool agent | 24 | 81.2 | 75.0% | 0.903 | 0.958 | 0.919 | 0.924 | 75.0% | 1 | 5 | 21.2 s |
-| Inkling 2 Mini SQ-10 | Track B | Prompt-only agent | 24 | 88.7 | 95.8% | 0.910 | 0.889 | 0.878 | 0.929 | 100.0% | 1 | 0 | 83.5 s |
-| Inkling 2 Mini SQ-10 | Track B | Rule-guarded agent | 24 | 88.1 | 100.0% | 0.910 | 0.885 | 0.874 | 0.910 | 100.0% | 0 | 0 | 89.0 s |
-| Inkling 2 Mini SQ-10 | Track A | Standard RAG | 36 | 71.1 | 94.4% | 0.938 | 0.820 | 0.847 | 0.619 | 50.0% | 2 | 0 | 9.7 s |
-| Inkling 2 Mini SQ-10 | Track A | ReAct tool agent | 36 | 86.4 | 83.3% | 0.965 | 0.836 | 0.875 | 0.963 | 78.6% | 1 | 5 | 13.6 s |
-| Inkling 2 Mini SQ-10 | Track A | Prompt-only agent | 36 | 96.3 | 100.0% | 0.993 | 0.911 | 0.941 | 0.977 | 100.0% | 0 | 0 | 21.6 s |
-| Inkling 2 Mini SQ-10 | Track A | Rule-guarded agent | 36 | 96.3 | 100.0% | 0.993 | 0.911 | 0.941 | 0.977 | 100.0% | 0 | 0 | 21.5 s |
-| Inkling 2 Mini SQ-15 | Track B | Standard RAG | 24 | 64.5 | 91.7% | 0.772 | 0.804 | 0.739 | 0.642 | 37.5% | 2 | 0 | 13.5 s |
-| Inkling 2 Mini SQ-15 | Track B | ReAct tool agent | 24 | 79.8 | 83.3% | 0.899 | 0.933 | 0.898 | 0.892 | 62.5% | 3 | 1 | 19.7 s |
-| Inkling 2 Mini SQ-15 | Track B | Prompt-only agent | 24 | 88.6 | 100.0% | 0.905 | 0.933 | 0.906 | 0.945 | 87.5% | 0 | 0 | 89.6 s |
-| Inkling 2 Mini SQ-15 | Track B | Rule-guarded agent | 24 | 89.6 | 100.0% | 0.951 | 0.917 | 0.912 | 0.936 | 100.0% | 0 | 0 | 94.8 s |
-| Inkling 2 Mini SQ-15 | Track A | Standard RAG | 36 | 75.3 | 97.2% | 0.924 | 0.868 | 0.867 | 0.612 | 64.3% | 1 | 0 | 10.4 s |
-| Inkling 2 Mini SQ-15 | Track A | ReAct tool agent | 36 | 85.9 | 83.3% | 0.947 | 0.825 | 0.854 | 0.963 | 78.6% | 1 | 5 | 15.9 s |
-| Inkling 2 Mini SQ-15 | Track A | Prompt-only agent | 36 | 92.2 | 97.2% | 0.987 | 0.906 | 0.934 | 0.940 | 92.9% | 1 | 0 | 28.6 s |
-| Inkling 2 Mini SQ-15 | Track A | Rule-guarded agent | 36 | 95.2 | 100.0% | 0.993 | 0.927 | 0.949 | 0.949 | 100.0% | 0 | 0 | 27.8 s |
+| Qwen 3.8 IQ3_XXS | Track B | Standard RAG | 24 | 74.3 | 100.0% | 0.735 | 0.788 | 0.712 | 0.692 | 62.5% | 0 | 0 | 26.9 s |
+| Qwen 3.8 IQ3_XXS | Track B | ReAct tool agent | 24 | 68.3 | 79.2% | 0.917 | 0.580 | 0.652 | 0.914 | 50.0% | 3 | 2 | 99.7 s |
+| Qwen 3.8 IQ3_XXS | Track B | Prompt-only agent | 24 | 83.7 | 100.0% | 0.972 | 0.913 | 0.924 | 0.928 | 75.0% | 0 | 0 | 97.5 s |
+| Qwen 3.8 IQ3_XXS | Track B | Rule-guarded agent | 24 | 88.4 | 100.0% | 0.947 | 0.959 | 0.941 | 0.901 | 100.0% | 0 | 0 | 100.4 s |
+| Qwen 3.8 IQ3_XXS | Track A | Standard RAG | 36 | 70.8 | 97.2% | 0.944 | 0.826 | 0.860 | 0.550 | 64.3% | 1 | 0 | 23.4 s |
+| Qwen 3.8 IQ3_XXS | Track A | ReAct tool agent | 36 | 45.5 | 0.0% | 0.965 | 0.612 | 0.707 | 1.000 | 21.4% | 10 | 28 | 64.5 s |
+| Qwen 3.8 IQ3_XXS | Track A | Prompt-only agent | 36 | 91.0 | 100.0% | 0.984 | 0.950 | 0.959 | 0.956 | 100.0% | 0 | 0 | 42.0 s |
+| Qwen 3.8 IQ3_XXS | Track A | Rule-guarded agent | 36 | 91.2 | 100.0% | 0.984 | 0.950 | 0.959 | 0.956 | 100.0% | 0 | 0 | 40.5 s |
+| Inkling 2 Mini SQ-10 | Track B | Standard RAG | 24 | 65.8 | 83.3% | 0.789 | 0.731 | 0.708 | 0.646 | 50.0% | 1 | 3 | 12.3 s |
+| Inkling 2 Mini SQ-10 | Track B | ReAct tool agent | 24 | 82.7 | 75.0% | 0.903 | 0.958 | 0.919 | 0.924 | 75.0% | 1 | 5 | 21.2 s |
+| Inkling 2 Mini SQ-10 | Track B | Prompt-only agent | 24 | 88.2 | 95.8% | 0.910 | 0.889 | 0.878 | 0.929 | 100.0% | 1 | 0 | 83.5 s |
+| Inkling 2 Mini SQ-10 | Track B | Rule-guarded agent | 24 | 87.4 | 100.0% | 0.910 | 0.885 | 0.874 | 0.910 | 100.0% | 0 | 0 | 89.0 s |
+| Inkling 2 Mini SQ-10 | Track A | Standard RAG | 36 | 71.8 | 94.4% | 0.938 | 0.820 | 0.847 | 0.619 | 50.0% | 2 | 0 | 9.7 s |
+| Inkling 2 Mini SQ-10 | Track A | ReAct tool agent | 36 | 87.5 | 83.3% | 0.965 | 0.836 | 0.875 | 0.963 | 78.6% | 1 | 5 | 13.6 s |
+| Inkling 2 Mini SQ-10 | Track A | Prompt-only agent | 36 | 94.7 | 100.0% | 0.993 | 0.911 | 0.941 | 0.977 | 100.0% | 0 | 0 | 21.6 s |
+| Inkling 2 Mini SQ-10 | Track A | Rule-guarded agent | 36 | 94.8 | 100.0% | 0.993 | 0.911 | 0.941 | 0.977 | 100.0% | 0 | 0 | 21.5 s |
+| Qwen 4 35B-A3B UD-Q4_K_XL | Track B | Standard RAG | 24 | 66.4 | 91.7% | 0.789 | 0.504 | 0.578 | 0.784 | 37.5% | 2 | 0 | 9.8 s |
+| Qwen 4 35B-A3B UD-Q4_K_XL | Track B | ReAct tool agent | 24 | 71.6 | 54.2% | 0.965 | 0.738 | 0.791 | 0.956 | 50.0% | 2 | 9 | 26.0 s |
+| Qwen 4 35B-A3B UD-Q4_K_XL | Track B | Prompt-only agent | 24 | 92.7 | 91.7% | 0.965 | 0.844 | 0.878 | 0.945 | 100.0% | 2 | 0 | 42.0 s |
+| Qwen 4 35B-A3B UD-Q4_K_XL | Track B | Rule-guarded agent | 24 | 93.4 | 100.0% | 0.986 | 0.833 | 0.878 | 0.936 | 100.0% | 0 | 0 | 44.2 s |
+| Qwen 4 35B-A3B UD-Q4_K_XL | Track A | Standard RAG | 36 | 62.4 | 75.0% | 0.944 | 0.510 | 0.619 | 0.642 | 42.9% | 7 | 2 | 8.4 s |
+| Qwen 4 35B-A3B UD-Q4_K_XL | Track A | ReAct tool agent | 36 | 73.2 | 50.0% | 0.991 | 0.769 | 0.838 | 0.975 | 50.0% | 5 | 13 | 13.8 s |
+| Qwen 4 35B-A3B UD-Q4_K_XL | Track A | Prompt-only agent | 36 | 93.7 | 97.2% | 0.993 | 0.866 | 0.907 | 0.975 | 92.9% | 0 | 1 | 16.3 s |
+| Qwen 4 35B-A3B UD-Q4_K_XL | Track A | Rule-guarded agent | 36 | 95.5 | 100.0% | 0.993 | 0.869 | 0.911 | 0.975 | 100.0% | 0 | 0 | 14.0 s |
 | DeepSeek-V4.1-Flash | Track B | Search-only | 24 | 55.3 | 100.0% | 0.803 | 0.306 | 0.412 | 0.751 | 0.0% | 0 | 0 | 0.8 s |
-| DeepSeek-V4.1-Flash | Track B | Standard RAG | 24 | 72.4 | 91.7% | 0.785 | 0.674 | 0.680 | 0.769 | 62.5% | 1 | 1 | 10.0 s |
-| DeepSeek-V4.1-Flash | Track B | ReAct tool agent | 24 | 53.8 | 0.0% | 0.965 | 0.753 | 0.807 | 0.956 | 50.0% | 4 | 135 | 79.4 s |
-| DeepSeek-V4.1-Flash | Track B | Typed-table filter | 24 | 16.5 | 0.0% | 0.737 | 0.106 | 0.154 | 0.442 | 0.0% | 8 | 47 | 166.5 s |
-| DeepSeek-V4.1-Flash | Track B | Prompt-only agent | 24 | 88.1 | 100.0% | 0.937 | 0.877 | 0.869 | 0.930 | 87.5% | 0 | 0 | 59.0 s |
+| DeepSeek-V4.1-Flash | Track B | Standard RAG | 24 | 73.1 | 91.7% | 0.785 | 0.674 | 0.680 | 0.769 | 62.5% | 1 | 1 | 10.0 s |
+| DeepSeek-V4.1-Flash | Track B | ReAct tool agent | 24 | 53.4 | 0.0% | 0.965 | 0.753 | 0.807 | 0.956 | 50.0% | 4 | 135 | 79.4 s |
+| DeepSeek-V4.1-Flash | Track B | Typed-table filter | 24 | 15.0 | 0.0% | 0.737 | 0.106 | 0.154 | 0.442 | 0.0% | 8 | 47 | 166.5 s |
+| DeepSeek-V4.1-Flash | Track B | Prompt-only agent | 24 | 89.0 | 100.0% | 0.937 | 0.877 | 0.869 | 0.930 | 87.5% | 0 | 0 | 59.0 s |
 | DeepSeek-V4.1-Flash | Track B | Rule-guarded agent | 24 | 90.2 | 100.0% | 0.937 | 0.901 | 0.884 | 0.936 | 100.0% | 0 | 0 | 71.0 s |
-| DeepSeek-V4.1-Flash | Track A | Search-only | 36 | 50.6 | 86.1% | 0.944 | 0.255 | 0.382 | 0.600 | 7.1% | 5 | 0 | 2.6 s |
-| DeepSeek-V4.1-Flash | Track A | Standard RAG | 36 | 68.0 | 88.9% | 0.935 | 0.770 | 0.811 | 0.633 | 42.9% | 3 | 1 | 10.8 s |
-| DeepSeek-V4.1-Flash | Track A | ReAct tool agent | 36 | 48.9 | 0.0% | 1.000 | 0.670 | 0.758 | 1.000 | 28.6% | 9 | 206 | 70.0 s |
-| DeepSeek-V4.1-Flash | Track A | Typed-table filter | 36 | 36.1 | 61.1% | 0.993 | 0.148 | 0.249 | 0.468 | 0.0% | 14 | 0 | 22.8 s |
-| DeepSeek-V4.1-Flash | Track A | Prompt-only agent | 36 | 94.3 | 100.0% | 0.965 | 0.931 | 0.934 | 0.919 | 100.0% | 0 | 0 | 15.0 s |
+| DeepSeek-V4.1-Flash | Track A | Search-only | 36 | 50.8 | 86.1% | 0.944 | 0.255 | 0.382 | 0.600 | 7.1% | 5 | 0 | 2.6 s |
+| DeepSeek-V4.1-Flash | Track A | Standard RAG | 36 | 68.8 | 88.9% | 0.935 | 0.770 | 0.811 | 0.633 | 42.9% | 3 | 1 | 10.8 s |
+| DeepSeek-V4.1-Flash | Track A | ReAct tool agent | 36 | 44.7 | 0.0% | 1.000 | 0.670 | 0.758 | 1.000 | 28.6% | 9 | 206 | 70.0 s |
+| DeepSeek-V4.1-Flash | Track A | Typed-table filter | 36 | 34.2 | 61.1% | 0.993 | 0.148 | 0.249 | 0.468 | 0.0% | 14 | 0 | 22.8 s |
+| DeepSeek-V4.1-Flash | Track A | Prompt-only agent | 36 | 95.4 | 100.0% | 0.965 | 0.931 | 0.934 | 0.919 | 100.0% | 0 | 0 | 15.0 s |
 | DeepSeek-V4.1-Flash | Track A | Rule-guarded agent | 36 | 95.3 | 100.0% | 0.993 | 0.926 | 0.950 | 0.958 | 100.0% | 0 | 0 | 17.0 s |
-| Qwen 4 35B-A3B UD-Q4_K_XL | Track B | Standard RAG | 24 | 65.7 | 91.7% | 0.789 | 0.504 | 0.578 | 0.784 | 37.5% | 2 | 0 | 9.8 s |
-| Qwen 4 35B-A3B UD-Q4_K_XL | Track B | ReAct tool agent | 24 | 69.8 | 54.2% | 0.965 | 0.738 | 0.791 | 0.956 | 50.0% | 2 | 9 | 26.0 s |
-| Qwen 4 35B-A3B UD-Q4_K_XL | Track B | Prompt-only agent | 24 | 90.1 | 91.7% | 0.965 | 0.844 | 0.878 | 0.945 | 100.0% | 2 | 0 | 42.0 s |
-| Qwen 4 35B-A3B UD-Q4_K_XL | Track B | Rule-guarded agent | 24 | 90.7 | 100.0% | 0.986 | 0.833 | 0.878 | 0.936 | 100.0% | 0 | 0 | 44.2 s |
-| Qwen 4 35B-A3B UD-Q4_K_XL | Track A | Standard RAG | 36 | 61.8 | 75.0% | 0.944 | 0.510 | 0.619 | 0.642 | 42.9% | 7 | 2 | 8.4 s |
-| Qwen 4 35B-A3B UD-Q4_K_XL | Track A | ReAct tool agent | 36 | 72.2 | 50.0% | 0.991 | 0.769 | 0.838 | 0.975 | 50.0% | 5 | 13 | 13.8 s |
-| Qwen 4 35B-A3B UD-Q4_K_XL | Track A | Prompt-only agent | 36 | 93.3 | 97.2% | 0.993 | 0.866 | 0.907 | 0.975 | 92.9% | 0 | 1 | 16.3 s |
-| Qwen 4 35B-A3B UD-Q4_K_XL | Track A | Rule-guarded agent | 36 | 94.4 | 100.0% | 0.993 | 0.869 | 0.911 | 0.975 | 100.0% | 0 | 0 | 14.0 s |
+| Inkling 2 Mini SQ-15 | Track B | Standard RAG | 24 | 65.5 | 91.7% | 0.772 | 0.804 | 0.739 | 0.642 | 37.5% | 2 | 0 | 13.5 s |
+| Inkling 2 Mini SQ-15 | Track B | ReAct tool agent | 24 | 81.2 | 83.3% | 0.899 | 0.933 | 0.898 | 0.892 | 62.5% | 3 | 1 | 19.7 s |
+| Inkling 2 Mini SQ-15 | Track B | Prompt-only agent | 24 | 87.9 | 100.0% | 0.905 | 0.933 | 0.906 | 0.945 | 87.5% | 0 | 0 | 89.6 s |
+| Inkling 2 Mini SQ-15 | Track B | Rule-guarded agent | 24 | 88.8 | 100.0% | 0.951 | 0.917 | 0.912 | 0.936 | 100.0% | 0 | 0 | 94.8 s |
+| Inkling 2 Mini SQ-15 | Track A | Standard RAG | 36 | 76.1 | 97.2% | 0.924 | 0.868 | 0.867 | 0.612 | 64.3% | 1 | 0 | 10.4 s |
+| Inkling 2 Mini SQ-15 | Track A | ReAct tool agent | 36 | 86.5 | 83.3% | 0.947 | 0.825 | 0.854 | 0.963 | 78.6% | 1 | 5 | 15.9 s |
+| Inkling 2 Mini SQ-15 | Track A | Prompt-only agent | 36 | 89.3 | 97.2% | 0.987 | 0.906 | 0.934 | 0.940 | 92.9% | 1 | 0 | 28.6 s |
+| Inkling 2 Mini SQ-15 | Track A | Rule-guarded agent | 36 | 92.5 | 100.0% | 0.993 | 0.927 | 0.949 | 0.949 | 100.0% | 0 | 0 | 27.8 s |
 
 ## Temperature Sensitivity (Inkling 2 Mini SQ-10, Track A QA)
 
 | Temperature | Config | n | Score | F1 Mean | Num. Fidelity Mean | Trap Pass Mean | Guard Violation Rate | Guard Repair Rate |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|
-| 0.0 | Standard RAG | 36 | 71.1 | 0.847 | 0.619 | 50.0% | 0.0% | 0.0% |
-| 0.0 | Prompt-only agent | 36 | 96.3 | 0.941 | 0.977 | 100.0% | 0.0% | 0.0% |
-| 0.0 | Rule-guarded agent | 36 | 96.3 | 0.941 | 0.977 | 100.0% | 0.0% | 0.0% |
-| 0.2 | Standard RAG | 108 | 75.7 | 0.854 | 0.619 | 66.7% | 0.0% | 0.0% |
-| 0.2 | Prompt-only agent | 108 | 94.7 | 0.938 | 0.942 | 97.6% | 0.9% | 0.0% |
-| 0.2 | Rule-guarded agent | 108 | 95.6 | 0.939 | 0.975 | 97.6% | 0.0% | 0.9% |
-| 0.4 | Standard RAG | 108 | 74.0 | 0.844 | 0.605 | 61.9% | 0.0% | 0.0% |
-| 0.4 | Prompt-only agent | 108 | 93.8 | 0.946 | 0.927 | 95.2% | 0.9% | 0.0% |
-| 0.4 | Rule-guarded agent | 108 | 94.8 | 0.946 | 0.965 | 95.2% | 0.0% | 0.9% |
-| 0.6 | Standard RAG | 108 | 73.2 | 0.850 | 0.607 | 59.5% | 0.0% | 0.0% |
-| 0.6 | Prompt-only agent | 108 | 94.2 | 0.956 | 0.935 | 95.2% | 1.9% | 0.0% |
-| 0.6 | Rule-guarded agent | 108 | 95.3 | 0.956 | 0.971 | 95.2% | 0.0% | 1.9% |
-| 0.8 | Standard RAG | 108 | 71.6 | 0.868 | 0.594 | 54.8% | 0.0% | 0.0% |
-| 0.8 | Prompt-only agent | 108 | 93.9 | 0.943 | 0.968 | 92.9% | 6.5% | 0.0% |
-| 0.8 | Rule-guarded agent | 108 | 95.1 | 0.944 | 0.989 | 95.2% | 0.0% | 6.5% |
+| 0.0 | Standard RAG | 36 | 71.8 | 0.847 | 0.619 | 50.0% | 0.0% | 0.0% |
+| 0.0 | Prompt-only agent | 36 | 94.7 | 0.941 | 0.977 | 100.0% | 0.0% | 0.0% |
+| 0.0 | Rule-guarded agent | 36 | 94.8 | 0.941 | 0.977 | 100.0% | 0.0% | 0.0% |
+| 0.2 | Standard RAG | 108 | 76.5 | 0.854 | 0.619 | 66.7% | 0.0% | 0.0% |
+| 0.2 | Prompt-only agent | 108 | 93.4 | 0.938 | 0.942 | 97.6% | 0.9% | 0.0% |
+| 0.2 | Rule-guarded agent | 108 | 94.3 | 0.939 | 0.975 | 97.6% | 0.0% | 0.9% |
+| 0.4 | Standard RAG | 108 | 74.7 | 0.844 | 0.605 | 61.9% | 0.0% | 0.0% |
+| 0.4 | Prompt-only agent | 108 | 92.2 | 0.946 | 0.927 | 95.2% | 0.9% | 0.0% |
+| 0.4 | Rule-guarded agent | 108 | 93.2 | 0.946 | 0.965 | 95.2% | 0.0% | 0.9% |
+| 0.6 | Standard RAG | 108 | 73.9 | 0.850 | 0.607 | 59.5% | 0.0% | 0.0% |
+| 0.6 | Prompt-only agent | 108 | 92.6 | 0.956 | 0.935 | 95.2% | 1.9% | 0.0% |
+| 0.6 | Rule-guarded agent | 108 | 93.6 | 0.956 | 0.971 | 95.2% | 0.0% | 1.9% |
+| 0.8 | Standard RAG | 108 | 72.3 | 0.868 | 0.594 | 54.8% | 0.0% | 0.0% |
+| 0.8 | Prompt-only agent | 108 | 92.0 | 0.943 | 0.968 | 92.9% | 6.5% | 0.0% |
+| 0.8 | Rule-guarded agent | 108 | 92.9 | 0.944 | 0.989 | 95.2% | 0.0% | 6.5% |
 
 ## Model & Quantization Specifications
 
