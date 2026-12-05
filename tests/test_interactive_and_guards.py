@@ -2035,3 +2035,228 @@ def test_guarded_repair_failure_falls_back_to_deterministic_synthesis():
     assert res.retry_count == 1
     assert res.guard_report.ok is True
     assert "68.5" in res.direct_answer
+
+
+def test_r8_guards_scientific_notation_magnitude_percent_ratio_and_target_deviation():
+    ont = load_ontology()
+    ev = [
+        EvidenceRecord(
+            ref="[eln:value/1]",
+            item_id=1,
+            quantity_key="residual_stress",
+            value=-95.0,
+            unit="MPa",
+            tolerance=None,
+            material="Mo/Si",
+            substrate="glass",
+            underlayer=None,
+            sputter_mode="DC_B",
+            thickness_definition="bilayer",
+            conditions={},
+            source_kind="TEST_RESULT",
+        ),
+        EvidenceRecord(
+            ref="[eln:value/2]",
+            item_id=2,
+            quantity_key="residual_stress",
+            value=-410.0,
+            unit="MPa",
+            tolerance=None,
+            material="Mo/Si",
+            substrate="glass",
+            underlayer=None,
+            sputter_mode="DC_B",
+            thickness_definition="bilayer",
+            conditions={},
+            source_kind="TEST_RESULT",
+        ),
+        EvidenceRecord(
+            ref="[eln:value/3]",
+            item_id=3,
+            quantity_key="wear_rate",
+            value=1.8e-6,
+            unit="mm3/(N*m)",
+            tolerance=None,
+            material="BN/DLC",
+            substrate="steel",
+            underlayer=None,
+            sputter_mode=None,
+            thickness_definition="single_layer",
+            conditions={},
+            source_kind="TEST_RESULT",
+        ),
+        EvidenceRecord(
+            ref="[eln:value/4]",
+            item_id=4,
+            quantity_key="multilayer_period",
+            value=67.984,
+            unit="Å",
+            tolerance=None,
+            material="Ru/C",
+            substrate="glass",
+            underlayer=None,
+            sputter_mode="DC_B",
+            thickness_definition="bilayer",
+            conditions={},
+            source_kind="FILE_KV",
+        ),
+        EvidenceRecord(
+            ref="[eln:value/5]",
+            item_id=5,
+            quantity_key="multilayer_period",
+            value=67.972,
+            unit="Å",
+            tolerance=None,
+            material="Ru/C",
+            substrate="glass",
+            underlayer=None,
+            sputter_mode="DC_B",
+            thickness_definition="bilayer",
+            conditions={},
+            source_kind="FILE_KV",
+        ),
+    ]
+    derived = [
+        DerivedMetric(
+            op="mean",
+            quantity_key="multilayer_period",
+            input_refs=("[eln:value/4]", "[eln:value/5]"),
+            value=67.978,
+            unit="Å",
+            skipped_incompatible_refs=(),
+        )
+    ]
+    draft = (
+        "## Direct Answer\n\n"
+        "Compressive stress is 95 MPa [eln:value/1], ~23% of the 410 MPa baseline [eln:value/2]. "
+        "Wear rate is 1.8 × 10⁻⁶ mm³/(N·m) [eln:value/3]. "
+        "Mean period 67.978 Å has a -0.52 Å discrepancy from the 68.5 Å recipe target [eln:value/4] [eln:value/5]."
+    )
+    rep = verify_synthesis(
+        draft,
+        ev,
+        derived,
+        [],
+        {"[eln:value/1]", "[eln:value/2]", "[eln:value/3]", "[eln:value/4]", "[eln:value/5]"},
+        ontology=ont,
+        question_numbers=[68.5],
+    )
+    assert rep.ok is True, f"Expected R8 guards to pass, got: {rep}"
+
+
+def test_r8_explicit_item_disambiguation_hypothesis_scoping_and_process_stack_derived():
+    import json
+    from eln_agent_v2.reasoning.comparability import normalize_sputter_mode
+    from eln_agent_v2.workflows.interactive import (
+        _compute_process_and_stack_derived,
+        _compute_requested_subset_derived,
+        _extract_explicit_item_ids,
+    )
+
+    assert normalize_sputter_mode("magnetron") == normalize_sputter_mode("magnetron-sputtered")
+
+    items_by_id = {
+        2012: {"id": 2012, "title": "TZ-550C TiZrNi Annealed 550C Steel"},
+        2013: {"id": 2013, "title": "TZ-550C Child Indent 0.0005 N Low-Load", "parent_id": 2012},
+        2014: {"id": 2014, "title": "TZ-550C Child Indent 50 mN Repeat", "parent_id": 2012},
+        2019: {"id": 2019, "title": "TZ-550C-RepB TiZrNi Annealed 550C Steel Conflict"},
+    }
+    explicit = _extract_explicit_item_ids("Compare TZ-550C (item 2012, 23.4 GPa) and TZ-550C-RepB (item 2019).", items_by_id)
+    assert explicit == {2012, 2019}
+
+    ont = load_ontology()
+    proj_s1 = HarvestedProject(
+        project_id=1,
+        project_title="Series 1",
+        items=[
+            {"id": 1001, "project_id": 1, "title": "M-101", "description": "Mo/Si on glass, DC_B", "material": "Mo/Si"},
+            {"id": 1002, "project_id": 1, "title": "M-102", "description": "Mo/Si on glass, DC_B", "material": "Mo/Si"},
+            {"id": 1003, "project_id": 1, "title": "M-103", "description": "Mo/Si on glass, DC_B", "material": "Mo/Si"},
+            {"id": 1013, "project_id": 1, "title": "M-113", "description": "Mo/Si 15 A B4C underlayer on glass, DC_B", "material": "Mo/Si"},
+        ],
+        values_by_item={
+            1001: [{"id": 10001, "rec_type": "TEST_RESULT", "value_type": "Period", "value": 68.4, "units": "Å"}],
+            1002: [{"id": 10002, "rec_type": "TEST_RESULT", "value_type": "Period", "value": 69.1, "units": "Å"}],
+            1003: [{"id": 10003, "rec_type": "TEST_RESULT", "value_type": "Period", "value": 69.8, "units": "Å"}],
+            1013: [{"id": 10013, "rec_type": "TEST_RESULT", "value_type": "Period", "value": 70.5, "units": "Å"}],
+        },
+        series=[{"id": 1, "title": "Series 1", "table": {"rows": [{"item_id": 1001, "state": "Measured"}, {"item_id": 1013, "state": "Measured"}]}}],
+        hypotheses=[{"id": 4, "statement": "Barrier stops diffusion", "evidence": [{"item_id": 1013, "value_id": 10013}]}],
+        file_kv={},
+        holdout_hash="s1",
+    )
+    llm_s1 = ScriptedLLM(
+        [{"direct_answer": "Items 1001-1003 [eln:item/1001][eln:item/1002][eln:item/1003].", "evidence_table_md": "", "scope_limitations_md": ""}]
+    )
+    res_s1 = run_interactive_v2(
+        question="Reconcile the Series 1 Mo/Si trend (items 1001-1003) with literature.",
+        project_id=1,
+        llm=llm_s1,
+        gateway=_FakeElnGateway([proj_s1]),
+        zotero=None,
+        ontology=ont,
+        guarded=True,
+    )
+    payload_s1 = json.loads(llm_s1.calls[0]["prompt"])
+    assert {row["item_ref"] for row in payload_s1["evidence"]} == {"[eln:item/1001]", "[eln:item/1002]", "[eln:item/1003]"}
+    assert "[eln:item/1013]" not in payload_s1["known_refs"]
+
+    proj_anneal = HarvestedProject(
+        project_id=15,
+        project_title="TiNiZr",
+        items=[
+            {"id": 394, "project_id": 15, "title": "#10", "description": "2.5 um TiNiZr magnetron on steel, 500 C anneal", "material": "TiNiZr"},
+            {"id": 396, "project_id": 15, "title": "#12", "description": "2.5 um TiNiZr magnetron on steel, 750 C anneal, crystalline", "material": "TiNiZr"},
+            {"id": 405, "project_id": 15, "title": "#21", "description": "2.5 um TiNiZr magnetron-sputtered on steel, as-deposited amorphous", "material": "TiNiZr"},
+        ],
+        values_by_item={},
+        series=[],
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="anneal",
+    )
+    ev_anneal = [
+        EvidenceRecord("[eln:value/250]", 394, "hardness", 18.833, "GPa", None, "TiNiZr", "steel", None, "magnetron", "single_layer", {"anneal_temperature": (500.0, "C"), "coating_thickness": (2.5, "um")}, "Unknown"),
+        EvidenceRecord("[eln:value/254]", 396, "hardness", 18.8256, "GPa", None, "TiNiZr", "steel", None, "magnetron", "single_layer", {"anneal_temperature": (750.0, "C"), "phase_state": ("crystalline", None), "coating_thickness": (2.5, "um")}, "Unknown"),
+        EvidenceRecord("[eln:value/262]", 405, "hardness", 18.7807, "GPa", None, "TiNiZr", "steel", None, "magnetron-sputtered", "single_layer", {"phase_state": ("amorphous", None), "coating_thickness": (2.5, "um")}, "Unknown"),
+    ]
+    sweep_metrics = _compute_requested_subset_derived(
+        "Compute mean, min, max, range across #10 (item 394), #12 (item 396), #21 (item 405).",
+        [proj_anneal],
+        ev_anneal,
+        ont,
+    )
+    assert any(m.group_key == "sweep_over_anneal_temperature" and m.op == "min" and m.value == pytest.approx(18.7807) for m in sweep_metrics)
+
+    proj_stack = HarvestedProject(
+        project_id=31,
+        project_title="Ru/C Stack",
+        items=[
+            {"id": 1223, "project_id": 31, "title": "260908A", "description": "Ru-terminated [C 53.7725 Å/Ru 14.7275 Å]x30 with 197 Å Ru adhesion on glass", "material": "Ru/C"},
+            {"id": 1225, "project_id": 31, "title": "260908A 3D profile", "description": "Step height", "material": "Ru/C"},
+        ],
+        values_by_item={
+            1223: [
+                {"id": 624, "rec_type": "EXP_CONDITION", "value_type": "multilayer_period", "value": 68.5, "units": "Å"},
+                {"id": 625, "rec_type": "PROCESS", "value_type": "Time.Ru", "value": 48.0, "units": "s"},
+                {"id": 626, "rec_type": "PROCESS", "value_type": "Time.C", "value": 133.43, "units": "s"},
+            ],
+            1225: [
+                {"id": 627, "rec_type": "PROCESS", "value_type": "Time.Ru", "value": 31.0, "units": "s"},
+                {"id": 638, "rec_type": "TEST_RESULT", "value_type": "coating_thickness", "value": 239.37, "units": "nm"},
+            ],
+        },
+        series=[],
+        hypotheses=[],
+        file_kv={},
+        holdout_hash="stack",
+    )
+    ev_stack = [
+        EvidenceRecord("[eln:value/624]", 1223, "multilayer_period", 68.5, "Å", None, "Ru/C", "glass", "197 Å Ru", None, None, {"periods": (30, None)}, "EXP_CONDITION"),
+        EvidenceRecord("[eln:value/638]", 1225, "coating_thickness", 239.37, "nm", None, "Ru/C", "glass", "197 Å Ru", None, None, {"periods": (30, None)}, "TEST_RESULT"),
+    ]
+    proc_stack = _compute_process_and_stack_derived([proj_stack], ev_stack, ont)
+    assert any(m.group_key == "process_net_change" and m.value == pytest.approx(-17.0) for m in proc_stack)
+    assert any(m.group_key == "adhesion_subtracted_period" and m.value == pytest.approx((2393.7 - 197.0) / 30.0) for m in proc_stack)
+    assert any(m.group_key == "period_rescale_factor" and m.value == pytest.approx(68.5 / ((2393.7 - 197.0) / 30.0)) for m in proc_stack)
+

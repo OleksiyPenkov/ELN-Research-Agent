@@ -17,6 +17,7 @@ from eln_agent_v2.reasoning.guards import (
     _extract_refs_from_text,
     _normalize_ref,
     _rounding_tolerance,
+    normalize_scientific_numbers,
 )
 from eln_agent_v2.workflows.autonomous import _extract_numeric_tokens
 
@@ -195,17 +196,15 @@ def _matches_number(val: float, num_str: str, target: float) -> bool:
 def _numeric_fidelity(answer_text: str, expected_numbers: list[float], expected_unit: str = "") -> float:
     if not expected_numbers:
         return 1.0
-    emitted = _extract_numeric_tokens(answer_text)
+    norm_text = normalize_scientific_numbers(answer_text)
+    emitted = _extract_numeric_tokens(norm_text)
     if not emitted:
         return 0.0
     unit_norm = expected_unit.strip()
-    ang_nums = [(m.group(1), float(m.group(1))) for m in _UNIT_ANG_NUM_RE.finditer(answer_text)] if unit_norm == "nm" else []
-    nm_nums = (
-        [(m.group(1), float(m.group(1))) for m in _UNIT_NM_NUM_RE.finditer(answer_text)]
-        if unit_norm in {"Å", "\u212b", "A", "angstrom", "angstroms"}
-        else []
-    )
-    mn_nums = [(m.group(1), float(m.group(1))) for m in _UNIT_MN_NUM_RE.finditer(answer_text)]
+    is_ang_or_nm = unit_norm in {"nm", "Å", "\u212b", "A", "angstrom", "angstroms"}
+    ang_nums = [(m.group(1), float(m.group(1))) for m in _UNIT_ANG_NUM_RE.finditer(norm_text)] if is_ang_or_nm else []
+    nm_nums = [(m.group(1), float(m.group(1))) for m in _UNIT_NM_NUM_RE.finditer(norm_text)] if is_ang_or_nm else []
+    mn_nums = [(m.group(1), float(m.group(1))) for m in _UNIT_MN_NUM_RE.finditer(norm_text)]
 
     matched = 0
     for exp_raw in expected_numbers:

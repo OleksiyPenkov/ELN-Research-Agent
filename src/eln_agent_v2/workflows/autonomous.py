@@ -8,6 +8,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from eln_agent_v2.gateway.eln_gateway import ElnGateway, HarvestedProject
 from eln_agent_v2.gateway.zotero_gateway import ZoteroGateway
 from eln_agent_v2.llm import LLMProtocol, UsageRow
@@ -23,29 +25,14 @@ from eln_agent_v2.reasoning import (
 )
 from eln_agent_v2.reasoning.comparability import normalize_key
 from eln_agent_v2.reasoning.guards import (
-    _ANY_HEADING_RE,
-    _ATTACHED_UNIT_TOKENS,
     _BRACKETED_CITATION_RE,
-    _CRYSTAL_PLANE_RE,
-    _ELN_URI_ANY_RE,
-    _INNER_REF_RE,
-    _ISO_DATE_RE,
-    _MAC_USERS_RE,
     _NUMERIC_LITERAL_RE,
-    _ORDERED_LIST_PREFIX_RE,
-    _ORDINAL_RE,
-    _RECIPROCAL_UNIT_RE,
-    _RUN_DATE_CODE_RE,
-    _SEMVER_RE,
-    _STANDARD_CODE_RE,
-    _STEEL_GRADE_RE,
-    _VERSION_TAG_RE,
-    _WIN_PATH_RE,
     _check_false_contradictions,
     _collect_allowed_numbers,
     _dedup_preserve,
     _extract_refs_from_text,
     _find_leaked_paths,
+    _mask_and_split_numeric_ranges,
     _normalize_ref,
     _rounding_tolerance,
 )
@@ -53,6 +40,8 @@ from eln_agent_v2.workflows.interactive import (
     _coerce_float,
     _compute_derived,
     _compute_pairs,
+    _compute_process_and_stack_derived,
+    _extract_hypothesis_item_ids,
     _harvest_evidence_and_context,
 )
 
@@ -783,25 +772,9 @@ def _lookup_zotero_text(key: str, zotero_corpus: dict[str, str]) -> str | None:
 
 
 def _extract_numeric_tokens(text: str) -> list[tuple[str, float]]:
-    masked = _ANY_HEADING_RE.sub("", text.replace("\u2212", "-"))
-    masked = _ORDERED_LIST_PREFIX_RE.sub("", masked)
-    for pat in (
-        _BRACKETED_CITATION_RE,
-        _ELN_URI_ANY_RE,
-        _WIN_PATH_RE,
-        _MAC_USERS_RE,
-        _INNER_REF_RE,
-        _ISO_DATE_RE,
-        _SEMVER_RE,
-        _VERSION_TAG_RE,
-        _STANDARD_CODE_RE,
-        _RUN_DATE_CODE_RE,
-        _CRYSTAL_PLANE_RE,
-        _ORDINAL_RE,
-        _STEEL_GRADE_RE,
-        _RECIPROCAL_UNIT_RE,
-    ):
-        masked = pat.sub(" ", masked)
+    from eln_agent_v2.reasoning.guards import _ATTACHED_UNIT_TOKENS
+
+    masked = _mask_and_split_numeric_ranges(text)
 
     tokens: list[tuple[str, float]] = []
     for m in _NUMERIC_LITERAL_RE.finditer(masked):
@@ -888,6 +861,8 @@ def _audit_proposal(
     ontology: Ontology,
     clusters: list[dict[str, Any]] | None = None,
     target_prompt: str | None = None,
+    project_title: str = "",
+    zotero_items: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     reasons: list[str] = []
 
@@ -969,6 +944,7 @@ def _audit_proposal(
         reasons.append(f"hallucinated_citations: {', '.join(_dedup_preserve(hallucinated_citations))}")
 
     verified_lit_quotes: list[str] = []
+    cited_zotero_keys: set[str] = set()
     for anchor in proposal.literature_anchors:
         if not isinstance(anchor, Mapping):
             reasons.append("invalid_literature_anchor: non-object entry")
@@ -982,6 +958,7 @@ def _audit_proposal(
         if fetched_text is None:
             reasons.append(f"unverified_literature_key: {norm_key}")
             continue
+        cited_zotero_keys.add(norm_key.casefold())
         quote = anchor.get("quote") or anchor.get("verbatim_quote") or anchor.get("excerpt")
         if not isinstance(quote, str) or not quote.strip():
             reasons.append(f"unverified_literature_quote: missing quote for {norm_key}")
@@ -994,7 +971,12 @@ def _audit_proposal(
     implicated_item_ids = set(cited_item_ids)
     for sid in cited_series_ids:
         if sid in series_by_id:
-            implicated_item_ids.update(_completed_series_item_ids(series_by_id[sid]))
+            s_item_ids = _completed_series_item_ids(series_by_id[sid])
+            implicated_item_ids.update(s_item_ids)
+            cited_item_ids.update(s_item_ids)
+    for hid in cited_hypothesis_ids:
+        if hid in hypotheses_by_id:
+            cited_item_ids.update(_extract_hypothesis_item_ids(hypotheses_by_id[hid]))
 
     confounders_text = "\n".join(proposal.confounders_and_controls)
     missing_confounders: list[str] = []
@@ -1063,7 +1045,7 @@ def _audit_proposal(
         )
     ]
 
-    prompt_nums = [val for _, val in _extract_numeric_tokens(target_prompt or "")]
+    prompt_nums = [val for _, val in _extract_numeric_tokens(f"{target_prompt or ''}\n{project_title}")]
     allowed_numbers = _collect_allowed_numbers(
         scoped_evidence,
         scoped_derived,
@@ -1071,12 +1053,17 @@ def _audit_proposal(
         ontology,
         question_numbers=prompt_nums,
     )
+    cited_item_ref_strs = {f"[eln:item/{i}]" for i in cited_item_ids}
     for c in clusters or ():
         c_refs = c.get("input_refs") or ()
-        if c_refs and all(
-            _normalize_ref(r) in scoped_refs or ref_to_item_id.get(_normalize_ref(r)) in cited_item_ids
-            for r in c_refs
-        ):
+        c_item_refs = set(c.get("item_refs") or ())
+        if (
+            c_refs
+            and all(
+                _normalize_ref(r) in scoped_refs or ref_to_item_id.get(_normalize_ref(r)) in cited_item_ids
+                for r in c_refs
+            )
+        ) or (len(cited_item_ids) >= 2 and len(c_item_refs & cited_item_ref_strs) >= 2):
             c_mean = _coerce_float(c.get("mean"))
             if c_mean is not None and math.isfinite(c_mean):
                 allowed_numbers.append(c_mean)
@@ -1107,6 +1094,19 @@ def _audit_proposal(
     for quote in verified_lit_quotes:
         for _, val in _extract_numeric_tokens(quote):
             allowed_numbers.append(val)
+    if zotero_items and cited_zotero_keys:
+        for zitem in zotero_items:
+            zkey = str(zitem.get("key") or "").strip().casefold()
+            if zkey and zkey in cited_zotero_keys:
+                for zfield in ("title", "abstract"):
+                    ztxt = str(zitem.get(zfield) or "")
+                    if ztxt:
+                        for _, val in _extract_numeric_tokens(ztxt):
+                            allowed_numbers.append(val)
+                for znote in zitem.get("notes") or ():
+                    if isinstance(znote, str) and znote:
+                        for _, val in _extract_numeric_tokens(znote):
+                            allowed_numbers.append(val)
 
     numeric_target = "\n".join(
         [
@@ -1137,6 +1137,39 @@ def _audit_proposal(
     return reasons
 
 
+def _build_discovery_repair_prompt(
+    user_payload: str,
+    rejected: list[HypothesisProposal],
+    needed: int,
+) -> str:
+    rej_rows = [
+        {
+            "rejected_reason": p.rejected_reason,
+            "statement": p.statement,
+            "mechanism": p.mechanism,
+            "supporting_eln_ids": p.supporting_eln_ids,
+            "literature_anchors": p.literature_anchors,
+            "confounders_and_controls": p.confounders_and_controls,
+            "predicted_direction_or_range": p.predicted_direction_or_range,
+            "falsification_criterion": p.falsification_criterion,
+        }
+        for p in rejected
+    ]
+    return (
+        f"{user_payload}\n\n"
+        f"REPAIR REQUIRED: {len(rejected)} candidate proposal(s) failed post-generation verification. "
+        f"Return up to {needed} repaired proposal(s) fixing ONLY the listed violations:\n"
+        f"{json.dumps(rej_rows, ensure_ascii=False)}\n\n"
+        "Repair rules:\n"
+        "- For unverified_literature_quote: copy an exact verbatim substring from the corresponding entry in `literature`.\n"
+        "- For ungrounded_numbers: add the missing [eln:item/...], [eln:value/...], [eln:series/...], or [eln:hypothesis/...] "
+        "to `supporting_eln_ids`, replace mental arithmetic with exact values from `evidence`/`derived`/`clusters`/`literature`, "
+        "or move interpolated forecast bands solely into `predicted_direction_or_range`.\n"
+        "- For uncontrolled_confounders: explicitly address every listed mismatch factor in `confounders_and_controls`.\n"
+        "- For false_contradiction: never describe not_comparable records or deviations from a recipe target as a conflict/discrepancy/contradiction."
+    )
+
+
 def run_discovery_v2(
     project_id: int,
     llm: LLMProtocol,
@@ -1162,6 +1195,7 @@ def run_discovery_v2(
     )
     pairs = _compute_pairs(evidence, ontology)
     derived = _compute_derived(evidence, ontology)
+    derived.extend(_compute_process_and_stack_derived([project], evidence, ontology))
     clusters = _build_clusters(evidence, ontology)
     ref_to_item_id = _build_ref_to_item_id(project, evidence)
     series_summary, series_by_id = _summarize_series(project.series, known_refs)
@@ -1229,27 +1263,56 @@ def run_discovery_v2(
 
     accepted: list[HypothesisProposal] = []
     rejected: list[HypothesisProposal] = []
+    audit_kwargs: dict[str, Any] = {
+        "known_refs": known_refs,
+        "evidence": evidence,
+        "pairs": pairs,
+        "derived": derived,
+        "ref_to_item_id": ref_to_item_id,
+        "series_by_id": series_by_id,
+        "hypotheses_by_id": hypotheses_by_id,
+        "item_context_nums": item_context_nums,
+        "zotero_corpus": zotero_corpus,
+        "student_blind": student_blind,
+        "ontology": ontology,
+        "clusters": clusters,
+        "target_prompt": target_prompt,
+        "project_title": project.project_title,
+        "zotero_items": zotero_items,
+    }
     for candidate in candidates:
-        reasons = _audit_proposal(
-            candidate,
-            known_refs=known_refs,
-            evidence=evidence,
-            pairs=pairs,
-            derived=derived,
-            ref_to_item_id=ref_to_item_id,
-            series_by_id=series_by_id,
-            hypotheses_by_id=hypotheses_by_id,
-            item_context_nums=item_context_nums,
-            zotero_corpus=zotero_corpus,
-            student_blind=student_blind,
-            ontology=ontology,
-            clusters=clusters,
-            target_prompt=target_prompt,
-        )
+        reasons = _audit_proposal(candidate, **audit_kwargs)
         if reasons:
             rejected.append(replace(candidate, rejected_reason="; ".join(reasons)))
         elif len(accepted) < limit:
             accepted.append(candidate)
+
+    if len(accepted) < limit and rejected:
+        repair_prompt = _build_discovery_repair_prompt(user_payload, rejected, limit - len(accepted))
+        try:
+            raw_repair, u2 = llm.complete_json(
+                prompt=repair_prompt,
+                schema=_DISCOVERY_SCHEMA,
+                system=system_prompt,
+                seed=seed,
+            )
+        except (ValueError, RuntimeError, TimeoutError, OSError, httpx.HTTPError):
+            raw_repair = None
+            u2 = None
+        if raw_repair is not None and u2 is not None:
+            usage.append(u2)
+            repaired_candidates = _parse_candidate_proposals(raw_repair)
+            if student_blind:
+                repaired_candidates = [_scrub_proposal(p) for p in repaired_candidates]
+            if repaired_candidates:
+                remaining_rejected: list[HypothesisProposal] = []
+                for cand in repaired_candidates:
+                    reasons = _audit_proposal(cand, **audit_kwargs)
+                    if reasons:
+                        remaining_rejected.append(replace(cand, rejected_reason="; ".join(reasons)))
+                    elif len(accepted) < limit:
+                        accepted.append(cand)
+                rejected = remaining_rejected
 
     return DiscoveryV2Result(
         project_id=int(project_id),

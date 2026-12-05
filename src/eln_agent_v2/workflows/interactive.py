@@ -110,9 +110,22 @@ _BROAD_INTENT_RE = re.compile(
     re.IGNORECASE,
 )
 _COLLECTION_WIDE_RE = re.compile(
-    r"\b(?:all|other|remaining|whole\s+project|entire\s+project|series|taguchi|planned|unmeasured)\b",
+    r"\b(?:all|other|remaining|whole\s+project|entire\s+project|planned|unmeasured)\b",
     re.IGNORECASE,
 )
+_BOUND_CODE_PAREN_RE = re.compile(
+    r"([#A-Za-z0-9][A-Za-z0-9_/\-\u2013\u2014]*(?:\s+[A-Za-z0-9_/\-\u2013\u2014]+){0,3})\s*\(\s*(?:[^()]*?\b)?(?:eln:)?items?[/:]?\s*#?\d+[^()]*\)",
+    re.IGNORECASE,
+)
+_BOUND_CODE_INLINE_RE = re.compile(
+    r"([#A-Za-z0-9][A-Za-z0-9_/\-\u2013\u2014]*)\s+\[?(?:eln:)?items?[/:]?\s*#?\d+\]?",
+    re.IGNORECASE,
+)
+_PERIOD_COUNT_KEY_RE = re.compile(r"\b(?:periods?|bilayers?|cycles|n_?bilayers?)\b", re.IGNORECASE)
+_DESC_BILAYER_COUNT_RE = re.compile(r"(?:\]\s*[x×]\s*(\d{1,3})\b|\bN\s*=\s*(\d{1,3})\b)", re.IGNORECASE)
+_ADHESION_KEY_RE = re.compile(r"(?:adhesion|bottom|underlayer)", re.IGNORECASE)
+_SUBLAYER_DESC_RE = re.compile(r"\[\s*([A-Za-z0-9]+)\s+(\d+(?:\.\d+)?)\s*(?:Å|Å|A)\s*/\s*([A-Za-z0-9]+)\s+(\d+(?:\.\d+)?)\s*(?:Å|Å|A)\s*\]", re.IGNORECASE)
+_TIME_LAYER_KEY_RE = re.compile(r"^time[._]([A-Za-z0-9]+)$", re.IGNORECASE)
 _LIT_INTENT_RE = re.compile(r"\b(?:zotero|literature|papers?|published|reconcil(?:e|ed|es|ing|iation))\b", re.IGNORECASE)
 _EXCLUDING_CLAUSE_RE = re.compile(r"\b(?:excluding|exclude|except)\b((?:\d\.\d|[^.?!])*)", re.IGNORECASE)
 _PLAIN_NUM_RE = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
@@ -285,10 +298,12 @@ def _extract_explicit_item_ids(question: str, items_by_id: dict[int, dict[str, A
                 if iid in items_by_id:
                     matched.add(iid)
 
-    hash_codes = {m.group(0).casefold() for m in _CODE_HASH_RE.finditer(question)}
-    date_codes = {m.group(0).casefold() for m in _CODE_DATE_ALPHA_RE.finditer(question)}
-    hyphen_tokens = {m.group(0).casefold() for m in _CODE_HYPHEN_RE.finditer(question)}
-    q_low = question.casefold()
+    q_unbound = _BOUND_CODE_PAREN_RE.sub(lambda m: " " * len(m.group(1)) + m.group(0)[len(m.group(1)):], question)
+    q_unbound = _BOUND_CODE_INLINE_RE.sub(lambda m: " " * len(m.group(1)) + m.group(0)[len(m.group(1)):], q_unbound)
+    hash_codes = {m.group(0).casefold() for m in _CODE_HASH_RE.finditer(q_unbound)}
+    date_codes = {m.group(0).casefold() for m in _CODE_DATE_ALPHA_RE.finditer(q_unbound)}
+    hyphen_tokens = {m.group(0).casefold() for m in _CODE_HYPHEN_RE.finditer(q_unbound)}
+    q_low = q_unbound.casefold()
 
     label_counts: dict[str, int] = {}
     for item in items_by_id.values():
@@ -504,7 +519,7 @@ def _select_relevant_projects(
             continue
 
         excluded_ids = _extract_excluded_item_ids(question, items_by_id)
-        if explicit_ids and ((not is_broad and len(explicit_ids) <= 4) or (not is_collection_wide and len(explicit_ids) <= 12)) and not wants_hypotheses:
+        if explicit_ids and ((not is_broad and len(explicit_ids) <= 4) or (not is_collection_wide and len(explicit_ids) <= 12)):
             expand_children_for = {
                 iid
                 for iid in explicit_ids
@@ -519,10 +534,12 @@ def _select_relevant_projects(
             )
             if excluded_ids:
                 selected_ids -= excluded_ids
-            kept_series: list[dict[str, Any]] = []
-            kept_hyps = [
-                h for h in proj.hypotheses if _extract_hypothesis_item_ids(h) & selected_ids
-            ]
+            kept_series: list[dict[str, Any]] = list(proj.series) if wants_series else []
+            kept_hyps = (
+                list(proj.hypotheses)
+                if wants_hypotheses
+                else [h for h in proj.hypotheses if _extract_hypothesis_item_ids(h) & selected_ids]
+            )
         else:
             candidate_ids: set[int] = set(explicit_ids)
 
@@ -766,6 +783,27 @@ def _summarize_series_for_payload(
                     planned_rows.append(compact_row)
                 else:
                     measured_rows.append(compact_row)
+
+            for p_row in planned_rows:
+                p_vals = p_row.get("values") if isinstance(p_row.get("values"), Mapping) else {}
+                same_refs: list[str] = []
+                if p_vals and measured_rows:
+                    for m_row in measured_rows:
+                        m_ref = m_row.get("item_ref")
+                        m_vals = m_row.get("values") if isinstance(m_row.get("values"), Mapping) else {}
+                        if not isinstance(m_ref, str) or not m_vals:
+                            continue
+                        if any(
+                            k in m_vals and m_vals[k] is not None and m_vals[k] == v
+                            for k, v in p_vals.items()
+                            if v is not None
+                        ):
+                            if m_ref not in same_refs:
+                                same_refs.append(m_ref)
+                    if measured_rows[0].get("item_ref") and measured_rows[0]["item_ref"] not in same_refs:
+                        same_refs.append(measured_rows[0]["item_ref"])
+                if same_refs:
+                    p_row["same_factor_item_refs"] = same_refs
 
             remaining_slots = max(0, 40 - len(planned_rows))
             compact_rows = planned_rows[:40] + measured_rows[:remaining_slots]
@@ -1426,6 +1464,11 @@ def _extract_zotero_fulltext_excerpt(fulltext: str, question: str, max_chars: in
     if len(text) <= max_chars:
         return text
     q_tokens = sorted(t for t in _tokenize_lexical(question) if len(t) >= 3)
+    formula_tokens = [
+        t for t in q_tokens
+        if "/" in t or (any(c.isalpha() for c in t) and any(c.isdigit() for c in t))
+    ]
+    slash_tokens = [t for t in formula_tokens if "/" in t]
     low = text.casefold()
     q_low = question.casefold()
     phys_markers = (
@@ -1457,6 +1500,9 @@ def _extract_zotero_fulltext_excerpt(fulltext: str, question: str, max_chars: in
         for tok in q_tokens:
             if tok in win_low:
                 score += min(len(tok), 8)
+        for ftok in formula_tokens:
+            if ftok in win_low:
+                score += 18
         for marker in active_markers:
             if marker in win_low:
                 score += 3
@@ -1471,7 +1517,33 @@ def _extract_zotero_fulltext_excerpt(fulltext: str, question: str, max_chars: in
     end = min(len(text), best_start + max_chars)
     prefix = "..." if best_start > 0 else ""
     suffix = "..." if end < len(text) else ""
-    return f"{prefix}{text[best_start:end].strip()}{suffix}"
+    primary_excerpt = f"{prefix}{text[best_start:end].strip()}{suffix}"
+    first_low = low[best_start:end]
+    missing_slash = [st for st in slash_tokens if st not in first_low and st in low]
+    if missing_slash:
+        sec_len = min(900, max_chars)
+        sec_max = max(0, len(text) - sec_len)
+        sec_starts = list(range(0, sec_max + 1, 250))
+        if sec_max not in sec_starts:
+            sec_starts.append(sec_max)
+        sec_best_score = -1
+        sec_best_start = -1
+        for s_start in sec_starts:
+            if not (s_start + sec_len <= best_start or s_start >= end):
+                continue
+            s_low = low[s_start : s_start + sec_len]
+            if not any(st in s_low for st in missing_slash):
+                continue
+            s_raw = text[s_start : s_start + sec_len]
+            s_score = sum(18 for st in missing_slash if st in s_low) + sum(min(len(t), 8) for t in q_tokens if t in s_low) + (2 if unit_num_re.search(s_raw) else 0)
+            if s_score > sec_best_score:
+                sec_best_score = s_score
+                sec_best_start = s_start
+        if sec_best_start >= 0:
+            sec_end = min(len(text), sec_best_start + sec_len)
+            sec_excerpt = text[sec_best_start:sec_end].strip()
+            return f"{primary_excerpt}\n...\n...{sec_excerpt}..."
+    return primary_excerpt
 
 
 def _fetch_zotero_anchors(
@@ -1865,6 +1937,9 @@ def _map_hypothesis_code(raw_val: Any, labels: Mapping[int, str]) -> str:
 def _summarize_hypotheses_for_payload(
     projects: list[HarvestedProject],
     known_refs: set[str],
+    selected_item_ids: set[int] | None = None,
+    *,
+    wants_hypotheses: bool = False,
 ) -> list[dict[str, Any]]:
     summaries: list[dict[str, Any]] = []
     for proj in projects:
@@ -1899,6 +1974,8 @@ def _summarize_hypotheses_for_payload(
 
             item_refs: list[str] = []
             for iid in sorted(_extract_hypothesis_item_ids(h)):
+                if not wants_hypotheses and selected_item_ids is not None and iid not in selected_item_ids:
+                    continue
                 iref = f"[eln:item/{iid}]"
                 known_refs.add(iref)
                 item_refs.append(iref)
@@ -1913,6 +1990,8 @@ def _summarize_hypotheses_for_payload(
                         continue
                     ev_item: dict[str, Any] = {}
                     eiid = _coerce_int(ev.get("item_id"))
+                    if not wants_hypotheses and selected_item_ids is not None and eiid is not None and eiid > 0 and eiid not in selected_item_ids:
+                        continue
                     if eiid is not None and eiid > 0:
                         iref = f"[eln:item/{eiid}]"
                         known_refs.add(iref)
@@ -2014,7 +2093,12 @@ def _compute_requested_subset_derived(
             base_n = len(mean_metric.input_refs) if mean_metric is not None else 1
             indexed = list(enumerate(recs))
             for x_key in _X_TREND_CANDIDATES:
-                clusters = _cluster_comparable(indexed, ontology, ignore_factors=frozenset({x_key}))
+                ignore_set = (
+                    frozenset({"anneal_temperature", "phase_state"})
+                    if x_key == "anneal_temperature"
+                    else frozenset({x_key})
+                )
+                clusters = _cluster_comparable(indexed, ontology, ignore_factors=ignore_set)
                 primary = min(clusters, key=lambda c: (-len(c), c[0][0]))
                 if len(primary) > base_n and len(primary) >= 3:
                     try:
@@ -2038,6 +2122,232 @@ def _compute_requested_subset_derived(
                         ]
                     )
                     break
+    return extras
+
+
+def _to_angstroms_value(val: float, unit: str) -> float | None:
+    u = unit.strip().casefold()
+    if u in {"å", "\u212b", "a", "angstrom", "angstroms"} or unit.strip() in {"Å", "\u212b"}:
+        return val
+    if u in {"nm", "nanometer", "nanometers", "nanometre", "nanometres"}:
+        return val * 10.0
+    if u in {"um", "\u00b5m", "\u03bcm", "micrometer", "micrometers", "micron", "microns"}:
+        return val * 10000.0
+    if u in {"m", "meter", "meters", "metre", "metres"}:
+        return val * 1e10
+    return None
+
+
+def _compute_process_and_stack_derived(
+    projects: list[HarvestedProject],
+    evidence: list[EvidenceRecord],
+    ontology: Ontology,
+) -> list[DerivedMetric]:
+    extras: list[DerivedMetric] = []
+    ev_by_project: dict[int, list[EvidenceRecord]] = {}
+    for proj in projects:
+        proj_iids = {_item_id_of(it) for it in proj.items if _item_id_of(it) is not None}
+        ev_by_project[proj.project_id] = [rec for rec in evidence if rec.item_id in proj_iids]
+
+    for proj in projects:
+        if 2 <= len(proj.items) <= 20:
+            proc_groups: dict[tuple[str, str], list[tuple[int, str, float]]] = {}
+            for iid in sorted(proj.values_by_item):
+                for v in proj.values_by_item[iid]:
+                    rt = str(v.get("rec_type") or "").strip().upper()
+                    if rt not in _CONDITION_REC_TYPES:
+                        continue
+                    num_val = _coerce_float(v.get("value"))
+                    if num_val is None:
+                        continue
+                    raw_q = str(v.get("value_type") or v.get("type_title") or v.get("key") or v.get("name") or "").strip()
+                    if not raw_q:
+                        continue
+                    raw_u = str(v.get("units") or v.get("unit") or "").strip()
+                    vid = _coerce_int(v.get("id") if "id" in v else v.get("value_id"))
+                    vref = f"[eln:value/{vid}]" if vid is not None else f"[eln:item/{iid}]"
+                    proc_groups.setdefault((normalize_key(raw_q), raw_u), []).append((iid, vref, num_val))
+            for (norm_q, raw_u), rows in proc_groups.items():
+                distinct_iids = {r[0] for r in rows}
+                if len(distinct_iids) >= 2 and rows[-1][2] != rows[0][2]:
+                    extras.append(
+                        DerivedMetric(
+                            op="delta",
+                            quantity_key=norm_q,
+                            input_refs=tuple(r[1] for r in rows),
+                            value=rows[-1][2] - rows[0][2],
+                            unit=raw_u,
+                            skipped_incompatible_refs=(),
+                            group_key="process_net_change",
+                        )
+                    )
+
+        proj_ev = ev_by_project.get(proj.project_id, [])
+        if not proj_ev:
+            continue
+
+        n_candidates: list[int] = []
+        n_by_item: dict[int, int] = {}
+        adhesion_A_vals: list[float] = []
+        target_period_vals: list[tuple[float, str]] = []
+        layer_times: list[tuple[str, float, str]] = []
+        sublayer_pairs: list[tuple[float, float]] = []
+
+        for item in proj.items:
+            iid = _item_id_of(item)
+            desc = " ".join(str(item.get(k) or "") for k in ("title", "description", "properties"))
+            dm = _DESC_BILAYER_COUNT_RE.search(desc)
+            if dm and iid is not None:
+                n_val = int(dm.group(1) or dm.group(2))
+                if 2 <= n_val <= 500:
+                    n_by_item[iid] = n_val
+                    n_candidates.append(n_val)
+            sm = _SUBLAYER_DESC_RE.search(desc)
+            if sm:
+                d1 = float(sm.group(2))
+                d2 = float(sm.group(4))
+                if d1 > 0 and d2 > 0:
+                    sublayer_pairs.append((max(d1, d2), min(d1, d2)))
+
+        for iid, vals in proj.values_by_item.items():
+            for v in vals:
+                raw_q = str(v.get("value_type") or v.get("type_title") or v.get("key") or v.get("name") or "").strip()
+                raw_u = str(v.get("units") or v.get("unit") or "").strip()
+                num_val = _coerce_float(v.get("value"))
+                if num_val is None:
+                    continue
+                if _PERIOD_COUNT_KEY_RE.search(raw_q):
+                    n_int = int(round(num_val))
+                    if 2 <= n_int <= 500:
+                        n_by_item[iid] = n_int
+                        n_candidates.append(n_int)
+                if _ADHESION_KEY_RE.search(raw_q) and "time" not in raw_q.casefold():
+                    ang = _to_angstroms_value(num_val, raw_u)
+                    if ang is not None and 10.0 <= ang <= 1000.0:
+                        adhesion_A_vals.append(ang)
+                tm = _TIME_LAYER_KEY_RE.match(raw_q)
+                if tm and 5.0 <= num_val <= 300.0 and "bottom" not in raw_q.casefold():
+                    vid = _coerce_int(v.get("id") if "id" in v else v.get("value_id"))
+                    vref = f"[eln:value/{vid}]" if vid is not None else f"[eln:item/{iid}]"
+                    layer_times.append((tm.group(1), num_val, vref))
+
+        for rec in proj_ev:
+            for ck, (cv, cu) in rec.conditions.items():
+                if _PERIOD_COUNT_KEY_RE.search(ck) and isinstance(cv, (int, float)) and not isinstance(cv, bool):
+                    n_int = int(round(float(cv)))
+                    if 2 <= n_int <= 500:
+                        n_by_item.setdefault(rec.item_id, n_int)
+                        n_candidates.append(n_int)
+            if rec.underlayer:
+                ul_m = re.match(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*(Å|Å|A|angstroms?|nm|um|µm|μm)\b", rec.underlayer, re.IGNORECASE)
+                if ul_m:
+                    ang = _to_angstroms_value(float(ul_m.group(1)), ul_m.group(2))
+                    if ang is not None and 10.0 <= ang <= 1000.0:
+                        adhesion_A_vals.append(ang)
+
+        default_n = n_candidates[0] if n_candidates else None
+        for rec in proj_ev:
+            q_canon = ontology.resolve_quantity(rec.quantity_key) or normalize_key(rec.quantity_key)
+            if q_canon == "multilayer_period":
+                n_val = n_by_item.get(rec.item_id) or default_n
+                try:
+                    p_ang, _ = ontology.normalize_value("multilayer_period", rec.value, rec.unit)
+                except ValueError:
+                    p_ang = _to_angstroms_value(rec.value, rec.unit)
+                if p_ang is not None and 10.0 <= p_ang <= 300.0:
+                    target_period_vals.append((p_ang, rec.ref))
+                    if n_val is not None:
+                        extras.append(
+                            DerivedMetric(
+                                op="product",
+                                quantity_key="coating_thickness",
+                                input_refs=(rec.ref,),
+                                value=n_val * p_ang,
+                                unit="Å",
+                                skipped_incompatible_refs=(),
+                                group_key="N_times_period",
+                            )
+                        )
+
+        step_recs: list[tuple[EvidenceRecord, float]] = []
+        for rec in proj_ev:
+            q_canon = ontology.resolve_quantity(rec.quantity_key) or normalize_key(rec.quantity_key)
+            if q_canon == "coating_thickness":
+                ang = _to_angstroms_value(rec.value, rec.unit)
+                if ang is not None and ang > 0.0:
+                    step_recs.append((rec, ang))
+
+        if step_recs and adhesion_A_vals and default_n is not None and default_n >= 5:
+            d_ul_A = adhesion_A_vals[0]
+            h_mean = sum(a for _, a in step_recs) / len(step_recs)
+            if h_mean > d_ul_A and 10.0 <= (h_mean - d_ul_A) / default_n <= 300.0:
+                corr_period = (h_mean - d_ul_A) / default_n
+                refs = tuple(r.ref for r, _ in step_recs)
+                extras.append(
+                    DerivedMetric(
+                        op="ratio",
+                        quantity_key="multilayer_period",
+                        input_refs=refs,
+                        value=corr_period,
+                        unit="Å",
+                        skipped_incompatible_refs=(),
+                        group_key="adhesion_subtracted_period",
+                    )
+                )
+                for r_step, h_i in step_recs:
+                    if h_i > d_ul_A:
+                        extras.append(
+                            DerivedMetric(
+                                op="ratio",
+                                quantity_key="multilayer_period",
+                                input_refs=(r_step.ref,),
+                                value=(h_i - d_ul_A) / default_n,
+                                unit="Å",
+                                skipped_incompatible_refs=(),
+                                group_key="adhesion_subtracted_period",
+                            )
+                        )
+                if target_period_vals and corr_period > 0.0:
+                    t_ang, t_ref = target_period_vals[0]
+                    rescale = t_ang / corr_period
+                    extras.append(
+                        DerivedMetric(
+                            op="ratio",
+                            quantity_key="multilayer_period",
+                            input_refs=(*refs, t_ref),
+                            value=rescale,
+                            unit="",
+                            skipped_incompatible_refs=(),
+                            group_key="period_rescale_factor",
+                        )
+                    )
+                    for _, t_val, t_vref in layer_times:
+                        extras.append(
+                            DerivedMetric(
+                                op="product",
+                                quantity_key="layer_time",
+                                input_refs=(t_vref,),
+                                value=t_val * rescale,
+                                unit="s",
+                                skipped_incompatible_refs=(),
+                                group_key="uniform_rescaled_layer_time",
+                            )
+                        )
+                    if sublayer_pairs:
+                        d_major, d_minor = sublayer_pairs[0]
+                        if abs((d_major + d_minor) - t_ang) <= 0.5 and corr_period > d_minor:
+                            for _, t_val, t_vref in layer_times:
+                                extras.append(
+                                    DerivedMetric(
+                                        op="product",
+                                        quantity_key="layer_time",
+                                        input_refs=(t_vref,),
+                                        value=t_val * (t_ang - d_minor) / (corr_period - d_minor),
+                                        unit="s",
+                                        skipped_incompatible_refs=(),
+                                        group_key="major_sublayer_adjusted_time",
+                                    )
+                                )
     return extras
 
 
@@ -2310,10 +2620,16 @@ def run_interactive_v2(
     )
     derived = _compute_derived(evidence, ontology)
     derived.extend(_compute_requested_subset_derived(question, projects, evidence, ontology))
+    derived.extend(_compute_process_and_stack_derived(projects, evidence, ontology))
     selected_item_ids = set(all_items_by_id)
     series_summary = _summarize_series_for_payload(projects, selected_item_ids)
     series_numbers = _extract_series_numbers(series_summary)
-    hypotheses_summary = _summarize_hypotheses_for_payload(projects, known_refs)
+    hypotheses_summary = _summarize_hypotheses_for_payload(
+        projects,
+        known_refs,
+        selected_item_ids=selected_item_ids,
+        wants_hypotheses=bool(_HYPOTHESIS_INTENT_RE.search(question)),
+    )
     item_rows, val_desc_by_ref = _build_item_context_rows(
         projects,
         gateway,

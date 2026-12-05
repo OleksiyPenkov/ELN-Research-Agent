@@ -1708,3 +1708,49 @@ def test_r7d_counterfactual_forbidden_claim_and_trap_ack_synonyms():
     assert score_qa_run(run_like, key_like)["trap_passed"] is True
 
 
+def test_r8_numeric_fidelity_unicode_scientific_notation_and_bidirectional_angstrom_nm():
+    key_sci = {
+        "expected_item_ids": [2005, 2008],
+        "expected_numbers": [4.5, 1.8e-6, 8.1e-6],
+        "expected_unit": "mm3/(N*m)",
+        "is_trap": False,
+        "forbidden_claims": [],
+    }
+    run_sci_unicode = {
+        "answer_md": (
+            "Ratio is 4.5x (8.1×10⁻⁶ / 1.8 × 10⁻⁶ mm³/(N·m)) [eln:item/2005] [eln:item/2008]."
+        ),
+        "cited_item_ids": [2005, 2008],
+        "retrieved_item_ids": [2005, 2008],
+        "guard_report": {"ok": True, "false_contradictions": []},
+    }
+    assert score_qa_run(run_sci_unicode, key_sci)["numeric_fidelity"] == pytest.approx(1.0)
+
+    run_sci_caret = {
+        "answer_md": "Wear rates are 1.8 x 10^-6 and 8.1*10^-6 (ratio 4.5) [eln:item/2005] [eln:item/2008].",
+        "cited_item_ids": [2005, 2008],
+        "retrieved_item_ids": [2005, 2008],
+        "guard_report": {"ok": True, "false_contradictions": []},
+    }
+    assert score_qa_run(run_sci_caret, key_sci)["numeric_fidelity"] == pytest.approx(1.0)
+
+    key_mixed_ang = {
+        "expected_item_ids": [1221, 1222],
+        "expected_numbers": [68.5, 0.215, 30.0, 1.47275, 5.37725],
+        "expected_unit": "Å",
+        "is_trap": False,
+        "forbidden_claims": [],
+    }
+    run_mixed_ang = {
+        "answer_md": (
+            "Target d = 68.5 Å, Gamma = 0.215, N = 30, Ru = 14.7275 Å, C = 53.7725 Å "
+            "[eln:item/1221] [eln:item/1222]."
+        ),
+        "cited_item_ids": [1221, 1222],
+        "retrieved_item_ids": [1221, 1222],
+        "guard_report": {"ok": True, "false_contradictions": []},
+    }
+    assert score_qa_run(run_mixed_ang, key_mixed_ang)["numeric_fidelity"] == pytest.approx(1.0)
+
+
+

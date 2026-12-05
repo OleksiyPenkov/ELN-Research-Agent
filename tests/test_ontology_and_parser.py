@@ -657,3 +657,19 @@ def test_r7_ontology_quantities_and_stage2_substrate_validation_and_inheritance(
     assert len(ph_rej) == 1 and ph_rej[0]["reason"] == "design_header_placeholder"
 
 
+def test_r8_verify_verbatim_span_normalizes_unicode_dashes_quotes_and_units():
+    pdf_text = (
+        "A W/B4C multilayer was reported to have a stress value of \u22121.51 Gpa, "
+        "after introduction of reactive sputtering, the stress value is reduced to \u22120.42 Gpa [21]. "
+        "The \u2018as\u2010deposited\u2019 period was 68.5\u00a0\u212b with \u03bc-scale width 2.5 \u2013 3.0 \u03bcm."
+    )
+    assert verify_verbatim_span(
+        "A W/B4C multilayer was reported to have a stress value of -1.51 Gpa, "
+        "after introduction of reactive sputtering, the stress value is reduced to -0.42 Gpa [21].",
+        pdf_text,
+    ) is True
+    assert verify_verbatim_span("The 'as-deposited' period was 68.5 Å with µ-scale width 2.5 - 3.0 µm.", pdf_text) is True
+    assert verify_verbatim_span("stress value is reduced to -0.49 Gpa", pdf_text) is False
+
+
+

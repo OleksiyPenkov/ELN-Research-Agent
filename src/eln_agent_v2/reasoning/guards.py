@@ -107,6 +107,7 @@ _ATTACHED_UNIT_TOKENS = frozenset(
         "hz",
         "khz",
         "mhz",
+        "x",
     }
 )
 
@@ -224,6 +225,55 @@ def _find_leaked_paths(text: str) -> list[str]:
     return _dedup_preserve(leaks)
 
 
+_SUPERSCRIPT_TRANS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-")
+_SCI_NOTATION_RE = re.compile(
+    r"(-?\d+(?:\.\d+)?)\s*(?:\u00d7|\bx\b|\*)\s*10(?:\^\s*([+-]?\d+)|([⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+))",
+    re.IGNORECASE,
+)
+_STANDALONE_POW10_RE = re.compile(
+    r"(?<![0-9.])10(?:\^\s*([+-]?\d+)|([⁻⁺][⁰¹²³⁴⁵⁶⁷⁸⁹]+))",
+)
+_RANGE_DASH_SPLIT_RE = re.compile(r"(?<![eE])(?<=\d)[\u2013\u2014-](?=\d)")
+
+
+def normalize_scientific_numbers(text: str) -> str:
+    norm = text.replace("\u2212", "-")
+
+    def _sub_sci(m: re.Match[str]) -> str:
+        exp = m.group(2) if m.group(2) is not None else m.group(3).translate(_SUPERSCRIPT_TRANS)
+        return f"{m.group(1)}e{exp}"
+
+    def _sub_pow10(m: re.Match[str]) -> str:
+        exp = m.group(1) if m.group(1) is not None else m.group(2).translate(_SUPERSCRIPT_TRANS)
+        return f"1e{exp}"
+
+    norm = _SCI_NOTATION_RE.sub(_sub_sci, norm)
+    return _STANDALONE_POW10_RE.sub(_sub_pow10, norm)
+
+
+def _mask_and_split_numeric_ranges(text: str) -> str:
+    masked = _ANY_HEADING_RE.sub("", normalize_scientific_numbers(text))
+    masked = _ORDERED_LIST_PREFIX_RE.sub("", masked)
+    for pat in (
+        _BRACKETED_CITATION_RE,
+        _ELN_URI_ANY_RE,
+        _WIN_PATH_RE,
+        _MAC_USERS_RE,
+        _INNER_REF_RE,
+        _ISO_DATE_RE,
+        _SEMVER_RE,
+        _VERSION_TAG_RE,
+        _STANDARD_CODE_RE,
+        _RUN_DATE_CODE_RE,
+        _CRYSTAL_PLANE_RE,
+        _ORDINAL_RE,
+        _STEEL_GRADE_RE,
+        _RECIPROCAL_UNIT_RE,
+    ):
+        masked = pat.sub(" ", masked)
+    return _RANGE_DASH_SPLIT_RE.sub(" ", masked)
+
+
 def _extract_numeric_target(draft_md: str) -> str:
     headings = list(_HEADING_LINE_RE.finditer(draft_md))
     chunks: list[str] = []
@@ -301,6 +351,8 @@ def _collect_allowed_numbers(
 
     for rec in evidence:
         add_num(rec.value)
+        if isinstance(rec.value, (int, float)) and rec.value < 0:
+            add_num(abs(rec.value))
         add_num(rec.tolerance)
         add_converted_values(rec.quantity_key, rec.value, rec.unit)
         resolved = ontology.resolve_quantity(rec.quantity_key)
@@ -347,6 +399,8 @@ def _collect_allowed_numbers(
                 continue
             if isinstance(cond_val, (int, float)):
                 add_num(cond_val)
+                if cond_val < 0:
+                    add_num(abs(cond_val))
                 add_converted_values(cond_key, float(cond_val), cond_unit)
             elif isinstance(cond_val, str):
                 stripped = cond_val.strip()
@@ -356,6 +410,8 @@ def _collect_allowed_numbers(
                     add_numbers_from_str(stripped)
                 else:
                     add_num(num)
+                    if num < 0:
+                        add_num(abs(num))
                     add_converted_values(cond_key, num, cond_unit)
 
     by_quantity: dict[str, list[EvidenceRecord]] = {}
@@ -386,9 +442,13 @@ def _collect_allowed_numbers(
                     add_num(-diff)
                     if abs(na) > 1e-12:
                         add_num(nb / na)
+                        add_num((nb / na) * 100.0)
+                        add_num(abs(nb / na) * 100.0)
                         add_num((nb - na) / abs(na) * 100.0)
                     if abs(nb) > 1e-12:
                         add_num(na / nb)
+                        add_num((na / nb) * 100.0)
+                        add_num(abs(na / nb) * 100.0)
                         add_num((na - nb) / abs(nb) * 100.0)
                     if is_xrr and a.unit.strip().casefold() in {"å", "\u212b", "a", "angstrom", "angstroms"} and b.unit.strip().casefold() in {"å", "\u212b", "a", "angstrom", "angstroms"}:
                         add_num(diff / 10.0)
@@ -397,6 +457,15 @@ def _collect_allowed_numbers(
     if question_numbers is not None:
         q_nums = [float(q) for q in question_numbers if not isinstance(q, bool) and math.isfinite(float(q)) and abs(float(q)) > 1e-12]
         if q_nums:
+            for qn in q_nums:
+                add_num(qn)
+                add_num(abs(qn))
+            for qa, qb in zip(q_nums, q_nums[1:]):
+                if 0.0 < qa < qb and qb / qa <= 5.0:
+                    span = qb - qa
+                    add_num(0.5 * (qa + qb))
+                    add_num(qa + 0.25 * span)
+                    add_num(qa + 0.75 * span)
             for rec in evidence:
                 resolved = ontology.resolve_quantity(rec.quantity_key)
                 if resolved is None or ontology.quantities[resolved].value_type != "numeric":
@@ -411,6 +480,16 @@ def _collect_allowed_numbers(
                         add_num(nv - qn)
                         add_num(qn - nv)
                         add_num((nv - qn) / abs(qn) * 100.0)
+            for metric in derived:
+                mv = float(metric.value)
+                if not math.isfinite(mv):
+                    continue
+                for qn in q_nums:
+                    ratio_q = abs(mv / qn)
+                    if 0.1 <= ratio_q <= 10.0:
+                        add_num(mv - qn)
+                        add_num(qn - mv)
+                        add_num((mv - qn) / abs(qn) * 100.0)
 
     for metric in derived:
         add_num(metric.value)
@@ -453,26 +532,8 @@ def _check_ungrounded_numbers(
     extra_allowed_numbers: Iterable[float | int] | None = None,
     question_numbers: Iterable[float | int] | None = None,
 ) -> list[str]:
-    target = _extract_numeric_target(draft_md).replace("\u2212", "-")
-    masked = _ANY_HEADING_RE.sub("", target)
-    masked = _ORDERED_LIST_PREFIX_RE.sub("", masked)
-    for pat in (
-        _BRACKETED_CITATION_RE,
-        _ELN_URI_ANY_RE,
-        _WIN_PATH_RE,
-        _MAC_USERS_RE,
-        _INNER_REF_RE,
-        _ISO_DATE_RE,
-        _SEMVER_RE,
-        _VERSION_TAG_RE,
-        _STANDARD_CODE_RE,
-        _RUN_DATE_CODE_RE,
-        _CRYSTAL_PLANE_RE,
-        _ORDINAL_RE,
-        _STEEL_GRADE_RE,
-        _RECIPROCAL_UNIT_RE,
-    ):
-        masked = pat.sub(" ", masked)
+    target = _extract_numeric_target(draft_md)
+    masked = _mask_and_split_numeric_ranges(target)
 
     allowed = _collect_allowed_numbers(
         evidence,
@@ -543,6 +604,10 @@ _TARGET_BENCHMARK_RE = re.compile(
     r"\b(?:target|nominal|setpoint|design|goal|intended|threshold)\b",
     re.IGNORECASE,
 )
+_TARGET_DEVIATION_RE = re.compile(
+    r"\bdiscrepanc(?:y|ies)\s+(?:from|with|against|relative\s+to|vs\.?|versus)\b[^.!?;]{0,80}\b(?:target|nominal|setpoint|design|goal|intended|recipe)\b",
+    re.IGNORECASE,
+)
 
 
 def _has_affirmative_contradiction_claim(sentence: str) -> bool:
@@ -599,7 +664,7 @@ def _check_false_contradictions(
         )
         cited_eln_items = {ref_to_item_ref.get(r, r) for r in sent_refs if r.startswith("eln:")}
         if not mentions_not_comp_pair and not conflict_pairs:
-            if _TARGET_BENCHMARK_RE.search(cleaned) and len(cited_eln_items) < 2:
+            if (_TARGET_BENCHMARK_RE.search(cleaned) and len(cited_eln_items) < 2) or _TARGET_DEVIATION_RE.search(cleaned):
                 continue
         if mentions_not_comp_pair or not conflict_pairs:
             offending.append(sentence)

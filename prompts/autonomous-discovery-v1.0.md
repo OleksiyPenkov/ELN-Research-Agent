@@ -24,7 +24,7 @@ Propose up to `max_proposals` concrete, testable, non-redundant scientific hypot
    - If cited records participate in any `not_comparable` pair, you MUST explicitly acknowledge every mismatch factor (`substrate`, `underlayer`, `indentation_load`, `sputter_mode`, `thickness_definition`, `anneal_temperature`) in `confounders_and_controls` and specify how follow-up experiments hold them fixed.
    - NEVER describe a `not_comparable` pair as a contradiction, conflict, disagreement, or inconsistency.
 4. **Numeric Fidelity:**
-   - Every numeric value appearing in `statement`, `mechanism`, and `predicted_direction_or_range` MUST come from the cited ELN evidence records, their sandboxed `derived` metrics, comparable `pairs` gaps, cited `series` parameter levels, or verified verbatim `literature_anchors` quotes.
+   - Every numeric value appearing in `statement` and `mechanism` MUST come from the cited ELN evidence records, their sandboxed `derived` or `clusters` metrics, comparable `pairs` gaps, cited `series` parameter levels, `target_prompt`, or `literature` (`literature_anchors`). Put interpolated forecast bands or untested parameter grid values solely in `predicted_direction_or_range`.
    - Never extrapolate fabricated target numbers or pool values across unacknowledged `not_comparable` confounders.
 5. **Citation, Terminology, & Hygiene Rules:**
    - Cite ONLY identifiers listed in `known_refs` using canonical `[eln:...]` or `[zotero:<key>]` anchors.

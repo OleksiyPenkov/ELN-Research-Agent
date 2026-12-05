@@ -1156,4 +1156,70 @@ def test_r7c_discovery_v2_target_prompt_run_codes_descriptions_clusters_and_appr
     assert len(res.proposals) == 1
 
 
+def test_r8_discovery_v2_grounds_target_prompt_ranges_series_items_and_repairs_rejected():
+    ontology = load_ontology()
+    base = _multi_source_project()
+    gateway = _FakeElnGateway(base)
+    zotero = _FakeZoteroGateway(
+        hits=[{"key": "ZOT_R8", "title": "TiAlN annealing paper"}],
+        metadata_by_key={"ZOT_R8": {"key": "ZOT_R8", "abstractNote": "Annealed TiAlN reaches 27.9 GPa at 650 C."}},
+        fulltext_by_key={"ZOT_R8": "Coherent nanodomains strengthen TiAlN under thermal load."},
+    )
+
+    bad_payload = {
+        "proposals": [
+            {
+                "statement": (
+                    "Extending [eln:series/301] into 600-800 C (testing 650, 700, 750 C) "
+                    "builds on 24.5 GPa [eln:value/101] and literature 27.9 GPa."
+                ),
+                "mechanism": "Coherent nanodomains strengthen TiAlN [zotero:ZOT_R8].",
+                "supporting_eln_ids": ["[eln:series/301]", "[eln:hypothesis/401]"],
+                "literature_anchors": [{"key": "ZOT_R8", "quote": "coherent nanodomains strengthen TiAlN"}],
+                "confounders_and_controls": ["Hold sapphire substrate, 50 nm Cr underlayer, and 5 mN load fixed."],
+                "predicted_direction_or_range": "24.5 to 27.9 GPa across 600-800 C.",
+                "falsification_criterion": "Refuted if hardness drops below 24.5 GPa.",
+            },
+            {
+                "statement": "Second candidate with bad quote on [eln:item/61] (24.5 GPa).",
+                "mechanism": "Coherent nanodomains strengthen TiAlN.",
+                "supporting_eln_ids": ["[eln:item/61]"],
+                "literature_anchors": [{"key": "ZOT_R8", "quote": "nonexistent paraphrase"}],
+                "confounders_and_controls": ["Hold sapphire substrate, 50 nm Cr underlayer, and 5 mN load fixed."],
+                "predicted_direction_or_range": "24.5 GPa.",
+                "falsification_criterion": "Refuted if hardness drops below 24.5 GPa.",
+            },
+        ]
+    }
+    repaired_payload = {
+        "proposals": [
+            {
+                "statement": "Second candidate repaired with verbatim quote on [eln:item/61] (24.5 GPa).",
+                "mechanism": "Coherent nanodomains strengthen TiAlN [zotero:ZOT_R8].",
+                "supporting_eln_ids": ["[eln:item/61]"],
+                "literature_anchors": [{"key": "ZOT_R8", "quote": "Coherent nanodomains strengthen TiAlN under thermal load."}],
+                "confounders_and_controls": ["Hold sapphire substrate, 50 nm Cr underlayer, and 5 mN load fixed."],
+                "predicted_direction_or_range": "24.5 GPa.",
+                "falsification_criterion": "Refuted if hardness drops below 24.5 GPa.",
+            }
+        ]
+    }
+
+    llm = ScriptedLLM([bad_payload, repaired_payload])
+    res = run_discovery_v2(
+        project_id=15,
+        llm=llm,
+        gateway=gateway,
+        zotero=zotero,
+        ontology=ontology,
+        target_prompt="Predict hardness trajectory across 600-800 C.",
+        max_proposals=2,
+        guarded=True,
+    )
+    assert len(llm.calls) == 2
+    assert len(res.proposals) == 2
+    assert res.rejected_proposals == []
+
+
+
 

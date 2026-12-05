@@ -44,6 +44,9 @@ _SPUTTER_MODE_ALIASES = {
     "pdc": "pulsed_DC",
     "hipims": "HiPIMS",
     "hppms": "HiPIMS",
+    "magnetron": "magnetron",
+    "magnetron_sputtered": "magnetron",
+    "magnetron_sputtering": "magnetron",
 }
 
 _THICKNESS_DEF_ALIASES = {

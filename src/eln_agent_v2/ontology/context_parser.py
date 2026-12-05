@@ -184,6 +184,25 @@ class ExtractedAttribute:
     stage: Literal["regex", "llm"]
 
 
+_TYPOGRAPHY_TRANS = str.maketrans(
+    {
+        "\u2212": "-",
+        "\u2010": "-",
+        "\u2011": "-",
+        "\u2012": "-",
+        "\u2013": "-",
+        "\u2014": "-",
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u212b": "\u00c5",
+        "\u03bc": "\u00b5",
+        "\u00a0": " ",
+    }
+)
+
+
 def _collapse_ws(text: str) -> str:
     return _WS_RE.sub(" ", text).strip()
 
@@ -191,10 +210,10 @@ def _collapse_ws(text: str) -> str:
 def verify_verbatim_span(span: str, text: str) -> bool:
     if not isinstance(span, str) or not isinstance(text, str):
         return False
-    norm_span = _collapse_ws(span).casefold()
+    norm_span = _collapse_ws(span.translate(_TYPOGRAPHY_TRANS)).casefold()
     if not norm_span:
         return False
-    norm_text = _collapse_ws(text).casefold()
+    norm_text = _collapse_ws(text.translate(_TYPOGRAPHY_TRANS)).casefold()
     return norm_span in norm_text
 
 
