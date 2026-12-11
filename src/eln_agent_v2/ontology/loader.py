@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
 DEFAULT_ONTOLOGY_PATH = Path(__file__).resolve().parent / "ontology.json"
+DEFAULT_SITE_PROFILE = "strict_si"
+SITE_PROFILE_ENV_VAR = "ELN_AGENT_SITE_PROFILE"
 
 _VALID_VALUE_TYPES = frozenset({"numeric", "categorical"})
 _VALID_ROLES = frozenset({"measurement", "condition", "metadata"})
@@ -55,6 +58,26 @@ class ProfileSpec:
 
 
 @dataclass(frozen=True)
+class SiteProfileSpec:
+    name: str
+    description: str
+    default_substrates: dict[str, str]
+    required_conditions: dict[str, dict[str, dict[str, Any]]]
+
+
+@dataclass(frozen=True)
+class SymbolDisambiguationSpec:
+    symbol: str
+    context_cues: tuple[str, ...]
+    standard: str
+    meaning: str
+    not_meaning: str
+    related_2d_profile_symbols: tuple[str, ...] = ()
+    related_3d_areal_standard: str = ""
+    related_3d_areal_symbols: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class QuantitySpec:
     name: str
     canonical_unit: str
@@ -77,6 +100,63 @@ class Ontology:
     quantities: dict[str, QuantitySpec]
     source_path: Path
     _synonym_index: dict[str, str] = field(repr=False)
+    site_profile: str = DEFAULT_SITE_PROFILE
+    site_profile_spec: SiteProfileSpec = field(
+        default_factory=lambda: SiteProfileSpec(
+            name=DEFAULT_SITE_PROFILE,
+            description="",
+            default_substrates={},
+            required_conditions={},
+        )
+    )
+    symbol_disambiguation: dict[str, SymbolDisambiguationSpec] = field(default_factory=dict)
+
+    def default_substrate_for(self, quantity_key: str | None) -> str | None:
+        if quantity_key is None:
+            return None
+        for prof in self.profiles_for(quantity_key):
+            sub = self.site_profile_spec.default_substrates.get(prof)
+            if sub:
+                return sub
+        return None
+
+    def required_condition_rule(self, quantity_key: str | None, condition_key: str) -> dict[str, Any] | None:
+        if quantity_key is None:
+            return None
+        for prof in self.profiles_for(quantity_key):
+            rules = self.site_profile_spec.required_conditions.get(prof)
+            if rules and condition_key in rules:
+                return rules[condition_key]
+        return None
+
+    def uses_legacy_xrr_nm_1to1(self) -> bool:
+        spec = self.quantities.get("multilayer_period")
+        if spec is None:
+            return False
+        conv = spec.unit_conversions.get("nm")
+        return conv is not None and math.isclose(conv.scale, 1.0, rel_tol=1e-9, abs_tol=1e-12)
+
+    def symbol_disambiguation_notes(self, text: str) -> list[dict[str, Any]]:
+        if not text or not self.symbol_disambiguation:
+            return []
+        lower = text.casefold()
+        out: list[dict[str, Any]] = []
+        for sym, spec in self.symbol_disambiguation.items():
+            if not re.search(rf"(?<![A-Za-z0-9_]){re.escape(sym)}(?![A-Za-z0-9_])", text):
+                continue
+            if any(cue.casefold() in lower for cue in spec.context_cues):
+                out.append(
+                    {
+                        "symbol": spec.symbol,
+                        "standard": spec.standard,
+                        "meaning": spec.meaning,
+                        "not_meaning": spec.not_meaning,
+                        "related_2d_profile_symbols": list(spec.related_2d_profile_symbols),
+                        "related_3d_areal_standard": spec.related_3d_areal_standard,
+                        "related_3d_areal_symbols": list(spec.related_3d_areal_symbols),
+                    }
+                )
+        return out
 
     def resolve_quantity(self, name_or_synonym: str) -> str | None:
         if not isinstance(name_or_synonym, str):
@@ -164,7 +244,40 @@ class Ontology:
         return tuple(name for name in candidates if self.quantities[name].role == "measurement")
 
 
-def load_ontology(path: Path | None = None) -> Ontology:
+def _parse_unit_conversions(q_name: str, raw_conversions: Any) -> dict[str, UnitConversion]:
+    if not isinstance(raw_conversions, dict):
+        raise OntologyValidationError(f"Quantity {q_name!r} 'unit_conversions' must be an object")
+    conversions: dict[str, UnitConversion] = {}
+    for unit_key, spec_val in raw_conversions.items():
+        if not isinstance(unit_key, str):
+            raise OntologyValidationError(f"Quantity {q_name!r} has non-string unit key: {unit_key!r}")
+        norm_unit = _normalize_unit_token(unit_key) if unit_key else ""
+        target_unit: str | None = None
+        if isinstance(spec_val, dict):
+            scale = _require_finite_number(spec_val.get("scale"), f"{q_name}.unit_conversions[{unit_key!r}].scale")
+            offset = _require_finite_number(
+                spec_val.get("offset", 0.0),
+                f"{q_name}.unit_conversions[{unit_key!r}].offset",
+            )
+            if "target_unit" in spec_val and spec_val["target_unit"] is not None:
+                raw_target = spec_val["target_unit"]
+                if not isinstance(raw_target, str):
+                    raise OntologyValidationError(
+                        f"{q_name}.unit_conversions[{unit_key!r}].target_unit must be a string"
+                    )
+                target_unit = _normalize_unit_token(raw_target) if raw_target else ""
+        else:
+            scale = _require_finite_number(spec_val, f"{q_name}.unit_conversions[{unit_key!r}]")
+            offset = 0.0
+        if scale <= 0.0:
+            raise OntologyValidationError(
+                f"Quantity {q_name!r} unit {unit_key!r} conversion scale must be positive, got {scale!r}"
+            )
+        conversions[norm_unit] = UnitConversion(scale=scale, offset=offset, target_unit=target_unit)
+    return conversions
+
+
+def load_ontology(path: Path | None = None, *, site_profile: str | None = None) -> Ontology:
     target = Path(path) if path is not None else DEFAULT_ONTOLOGY_PATH
     try:
         raw = json.loads(target.read_text(encoding="utf-8"))
@@ -184,6 +297,64 @@ def load_ontology(path: Path | None = None) -> Ontology:
         raise OntologyValidationError("Ontology requires a non-empty 'profiles' mapping")
     if not isinstance(raw_quantities, dict) or not raw_quantities:
         raise OntologyValidationError("Ontology requires a non-empty 'quantities' mapping")
+
+    raw_site_profiles = raw.get("site_profiles")
+    default_sp = str(raw.get("default_site_profile") or DEFAULT_SITE_PROFILE).strip() or DEFAULT_SITE_PROFILE
+    env_sp = os.environ.get(SITE_PROFILE_ENV_VAR, "").strip()
+    chosen_sp = (site_profile.strip() if isinstance(site_profile, str) and site_profile.strip() else (env_sp or default_sp))
+
+    unit_overrides: dict[str, dict[str, Any]] = {}
+    default_substrates: dict[str, str] = {}
+    required_conditions: dict[str, dict[str, dict[str, Any]]] = {}
+    sp_desc = ""
+    if isinstance(raw_site_profiles, dict) and raw_site_profiles:
+        if chosen_sp not in raw_site_profiles:
+            raise OntologyValidationError(
+                f"Unknown site_profile {chosen_sp!r}; expected one of {sorted(raw_site_profiles)}"
+            )
+        sp_body = raw_site_profiles[chosen_sp]
+        if not isinstance(sp_body, dict):
+            raise OntologyValidationError(f"site_profile {chosen_sp!r} must be an object")
+        sp_desc = str(sp_body.get("description") or "")
+        raw_uo = sp_body.get("unit_overrides") or {}
+        if not isinstance(raw_uo, dict):
+            raise OntologyValidationError(f"site_profile {chosen_sp!r} 'unit_overrides' must be an object")
+        unit_overrides = raw_uo
+        raw_ds = sp_body.get("default_substrates") or {}
+        if not isinstance(raw_ds, dict):
+            raise OntologyValidationError(f"site_profile {chosen_sp!r} 'default_substrates' must be an object")
+        default_substrates = {str(k): str(v) for k, v in raw_ds.items() if isinstance(v, str) and v.strip()}
+        raw_rc = sp_body.get("required_conditions") or {}
+        if not isinstance(raw_rc, dict):
+            raise OntologyValidationError(f"site_profile {chosen_sp!r} 'required_conditions' must be an object")
+        required_conditions = raw_rc
+
+    site_profile_spec = SiteProfileSpec(
+        name=chosen_sp,
+        description=sp_desc,
+        default_substrates=default_substrates,
+        required_conditions=required_conditions,
+    )
+
+    symbol_disambiguation: dict[str, SymbolDisambiguationSpec] = {}
+    raw_sd = raw.get("symbol_disambiguation") or {}
+    if isinstance(raw_sd, dict):
+        for sym, body in raw_sd.items():
+            if not isinstance(sym, str) or not sym.strip() or not isinstance(body, dict):
+                raise OntologyValidationError(f"Invalid symbol_disambiguation entry: {sym!r}")
+            cues = body.get("context_cues") or []
+            if not isinstance(cues, list) or not all(isinstance(c, str) and c.strip() for c in cues):
+                raise OntologyValidationError(f"symbol_disambiguation[{sym!r}] requires string 'context_cues'")
+            symbol_disambiguation[sym] = SymbolDisambiguationSpec(
+                symbol=sym,
+                context_cues=tuple(cues),
+                standard=str(body.get("standard") or ""),
+                meaning=str(body.get("meaning") or ""),
+                not_meaning=str(body.get("not_meaning") or ""),
+                related_2d_profile_symbols=tuple(str(x) for x in (body.get("related_2d_profile_symbols") or [])),
+                related_3d_areal_standard=str(body.get("related_3d_areal_standard") or ""),
+                related_3d_areal_symbols=tuple(str(x) for x in (body.get("related_3d_areal_symbols") or [])),
+            )
 
     profiles: dict[str, ProfileSpec] = {}
     quantity_profiles: dict[str, list[str]] = {name: [] for name in raw_quantities}
@@ -250,35 +421,10 @@ def load_ontology(path: Path | None = None) -> Ontology:
             raise OntologyValidationError(f"Quantity {q_name!r} 'preserve_unit' must be a boolean")
 
         raw_conversions = q_body.get("unit_conversions", {})
-        if not isinstance(raw_conversions, dict):
-            raise OntologyValidationError(f"Quantity {q_name!r} 'unit_conversions' must be an object")
-        conversions: dict[str, UnitConversion] = {}
-        for unit_key, spec_val in raw_conversions.items():
-            if not isinstance(unit_key, str):
-                raise OntologyValidationError(f"Quantity {q_name!r} has non-string unit key: {unit_key!r}")
-            norm_unit = _normalize_unit_token(unit_key) if unit_key else ""
-            target_unit: str | None = None
-            if isinstance(spec_val, dict):
-                scale = _require_finite_number(spec_val.get("scale"), f"{q_name}.unit_conversions[{unit_key!r}].scale")
-                offset = _require_finite_number(
-                    spec_val.get("offset", 0.0),
-                    f"{q_name}.unit_conversions[{unit_key!r}].offset",
-                )
-                if "target_unit" in spec_val and spec_val["target_unit"] is not None:
-                    raw_target = spec_val["target_unit"]
-                    if not isinstance(raw_target, str):
-                        raise OntologyValidationError(
-                            f"{q_name}.unit_conversions[{unit_key!r}].target_unit must be a string"
-                        )
-                    target_unit = _normalize_unit_token(raw_target) if raw_target else ""
-            else:
-                scale = _require_finite_number(spec_val, f"{q_name}.unit_conversions[{unit_key!r}]")
-                offset = 0.0
-            if scale <= 0.0:
-                raise OntologyValidationError(
-                    f"Quantity {q_name!r} unit {unit_key!r} conversion scale must be positive, got {scale!r}"
-                )
-            conversions[norm_unit] = UnitConversion(scale=scale, offset=offset, target_unit=target_unit)
+        conversions = _parse_unit_conversions(q_name, raw_conversions)
+        if q_name in unit_overrides:
+            override_convs = _parse_unit_conversions(q_name, unit_overrides[q_name])
+            conversions.update(override_convs)
 
         if value_type == "numeric" and canonical_unit:
             canonical_conv = conversions.get(canonical_unit)
@@ -331,4 +477,7 @@ def load_ontology(path: Path | None = None) -> Ontology:
         quantities=quantities,
         source_path=target,
         _synonym_index=synonym_index,
+        site_profile=chosen_sp,
+        site_profile_spec=site_profile_spec,
+        symbol_disambiguation=symbol_disambiguation,
     )

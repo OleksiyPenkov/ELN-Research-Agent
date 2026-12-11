@@ -50,7 +50,7 @@ def _make_hardness(
 
 
 def test_indentation_traps_and_xrr_angstrom_rule():
-    ont = load_ontology()
+    ont = load_ontology(site_profile="csmic_legacy_v1")
     steel_50mn = EvidenceRecord(
         "eln:value/1",
         61,
@@ -163,6 +163,29 @@ def test_indentation_traps_and_xrr_angstrom_rule():
     assert v_rf.mismatch_factors == ("sputter_mode",)
     assert v_rf.numeric_gap is None
     assert any("RF" in note for note in v_rf.notes)
+
+    ont_si = load_ontology(site_profile="strict_si")
+    xrr_si_nm = EvidenceRecord(
+        "eln:value/23", 123, "multilayer_period", 6.85, "nm", None, "Mo/Si", "glass", None, "DC_B", "bilayer", {}, "XRR"
+    )
+    xrr_si_ang = EvidenceRecord(
+        "eln:value/24", 124, "d-spacing", 68.5, "Å", None, "Mo/Si", "glass", None, "DC_B", "bilayer", {}, "XRR"
+    )
+    v_si = assess_pair(xrr_si_nm, xrr_si_ang, ont_si)
+    assert v_si.status == "comparable_consistent"
+    assert v_si.numeric_gap == pytest.approx(0.0)
+
+    xrr_omitted_sub = EvidenceRecord(
+        "eln:value/25", 125, "d-spacing", 68.5, "Å", None, "Mo/Si", None, None, "DC_B", "bilayer", {}, "XRR"
+    )
+    v_si_sub = assess_pair(xrr_si_nm, xrr_omitted_sub, ont_si)
+    assert v_si_sub.status == "not_comparable"
+    assert "substrate" in v_si_sub.mismatch_factors
+
+    v_si_rf = assess_pair(xrr_si_nm, xrr_rf, ont_si)
+    assert v_si_rf.status == "not_comparable"
+    assert v_si_rf.mismatch_factors == ("sputter_mode",)
+    assert not any("violates the mirror deposition rule" in note for note in v_si_rf.notes)
 
 
 def test_comparable_consistent_conflict_and_symmetry():
@@ -497,7 +520,7 @@ def test_derived_calc_all_nine_operations():
 
 
 def test_derived_calc_xrr_unit_normalization_and_edge_cases():
-    ont = load_ontology()
+    ont = load_ontology(site_profile="csmic_legacy_v1")
 
     assert DerivedCalc.compute("mean", [], ont) == []
 

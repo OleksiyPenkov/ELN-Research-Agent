@@ -99,6 +99,7 @@ def _cmd_run_qa(args: argparse.Namespace) -> int:
                 zotero_cmd=zotero_cmd,
                 llm=llm,
                 seed=args.seed,
+                site_profile=args.site_profile or None,
             )
             results.append(res)
 
@@ -129,6 +130,7 @@ def _cmd_run_discovery(args: argparse.Namespace) -> int:
                 zotero_cmd=zotero_cmd,
                 llm=llm,
                 seed=args.seed,
+                site_profile=args.site_profile or None,
             )
             results.append(res)
 
@@ -167,6 +169,7 @@ def _cmd_run_campaign(args: argparse.Namespace) -> int:
         max_retries=int(args.max_retries),
         backoff_seconds=float(args.backoff_seconds),
         enable_stage2_parser=False if args.disable_stage2_parser else cfg.enable_stage2_parser,
+        site_profile=(args.site_profile.strip() or None) if getattr(args, "site_profile", "") else None,
     )
     summary = run_campaign(
         config=campaign_cfg,
@@ -385,6 +388,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_qa.add_argument("--zotero-cmd", default="")
     p_qa.add_argument("--arms", default="")
     p_qa.add_argument("--seed", type=int, default=1)
+    p_qa.add_argument("--site-profile", default="")
     p_qa.add_argument("--out", default="")
     p_qa.set_defaults(func=_cmd_run_qa)
 
@@ -394,6 +398,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_disc.add_argument("--zotero-cmd", default="")
     p_disc.add_argument("--arms", default="")
     p_disc.add_argument("--seed", type=int, default=1)
+    p_disc.add_argument("--site-profile", default="")
     p_disc.add_argument("--out", default="")
     p_disc.set_defaults(func=_cmd_run_discovery)
 
@@ -410,6 +415,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_camp.add_argument("--max-retries", type=int, default=3)
     p_camp.add_argument("--backoff-seconds", type=float, default=2.0)
     p_camp.add_argument("--disable-stage2-parser", action="store_true")
+    p_camp.add_argument("--site-profile", default="")
     p_camp.set_defaults(func=_cmd_run_campaign)
 
     p_score = sub.add_parser("score", help="Score QA run outputs against an answer key")

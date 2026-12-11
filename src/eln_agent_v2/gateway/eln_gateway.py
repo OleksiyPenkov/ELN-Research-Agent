@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import xml.etree.ElementTree as ET
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -30,7 +31,7 @@ _TEXT_LABELED_MATERIAL_RE = re.compile(
 _MULTILAYER_PAIR_RE = re.compile(
     r"(?<![A-Za-z0-9/])((?:[A-Z][a-z]?\d*(?:[A-Z][a-z]?\d*)*)/(?:[A-Z][a-z]?\d*(?:[A-Z][a-z]?\d*)*)(?:/(?:[A-Z][a-z]?\d*(?:[A-Z][a-z]?\d*)*))*)(?![A-Za-z0-9/])"
 )
-_NON_MATERIAL_PAIRS = frozenset({"N/A", "I/O", "AC/DC", "DC/RF", "RF/DC", "UV/Vis", "Vis/NIR"})
+_NON_MATERIAL_PAIRS = frozenset({"N/A", "I/O", "AC/DC", "DC/RF", "RF/DC", "UV/Vis", "Vis/NIR", "Pt/Ra", "Ra/Rq", "Sa/Sq"})
 _SUBSTRATE_PHRASE_RE = re.compile(
     r"\b(?:on\s+(?:a\s+|an\s+|the\s+)?|substrate\s*[:=]?\s*)"
     r"(?:sapphire(?:\s*\(\s*Al2O3\s*\))?|Al2O3(?:\s*\(\s*sapphire\s*\))?|fused\s+silica|borosilicate(?:\s+glass)?|"
@@ -212,6 +213,51 @@ def _normalize_file_kv(raw: Any, file_meta: Mapping[str, Any]) -> list[dict[str,
     return rows
 
 
+def _flatten_eln2_xml_log(raw_log: str) -> str:
+    text = (raw_log or "").strip()
+    if not text:
+        return ""
+    if not text.startswith("<"):
+        return text
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return text
+    parts: list[str] = []
+    for section in root:
+        sec_tag = section.tag.replace("_", " ").strip()
+        items: list[str] = []
+        for child in section:
+            if child.tag.lower() == "hr":
+                continue
+            val = (child.text or "").strip()
+            if not val:
+                continue
+            unit = (child.attrib.get("unit") or "").strip()
+            label = child.tag.replace("_", " ").strip()
+            items.append(f"{label}: {val}{(' ' + unit) if unit else ''}")
+        if items:
+            parts.append(f"{sec_tag} ({', '.join(items)})")
+    return "; ".join(parts)
+
+
+_ELN2_OUTCOME_VAL_RE = re.compile(
+    r"(?<![A-Za-z0-9.])(-?\d+(?:\.\d+)?)\s*(nm|µm|μm|um|GPa|MPa|%)\b",
+    re.IGNORECASE,
+)
+
+
+def _eln2_outcome_quantity(unit: str) -> str:
+    low = unit.casefold()
+    if low in {"nm", "µm", "μm", "um"}:
+        return "coating_thickness"
+    if low in {"gpa", "mpa"}:
+        return "hardness"
+    if low == "%":
+        return "peak_reflectivity"
+    return "outcome_value"
+
+
 class ElnGateway:
     def __init__(
         self,
@@ -311,6 +357,235 @@ class ElnGateway:
                 return parent_cand
         return "unspecified"
 
+    def _harvest_eln2_project(self, project_id: int, project_title: str) -> HarvestedProject:
+        folder_titles: dict[int, str] = {}
+        if self._has_tool("list_folders"):
+            try:
+                raw_folders = self.mcp.call("list_folders", project_id=project_id)
+                for f in _unwrap_list(raw_folders, ("folders", "items", "results")):
+                    fid = f.get("id")
+                    if fid is not None and not isinstance(fid, bool):
+                        folder_titles[int(fid)] = str(f.get("title") or "").strip()
+            except MCPError:
+                pass
+
+        raw_specs = self.mcp.call("list_specimens", project_id=project_id)
+        spec_summaries = _unwrap_list(raw_specs, ("specimens", "items", "results"))
+        items: list[dict[str, Any]] = []
+        values_by_item: dict[int, list[dict[str, Any]]] = {}
+
+        for summary in spec_summaries:
+            sid_raw = summary.get("id") if "id" in summary else summary.get("specimen_id")
+            if sid_raw is None or isinstance(sid_raw, bool):
+                continue
+            sid = int(sid_raw)
+            spec = dict(summary)
+            if self._has_tool("get_specimen"):
+                try:
+                    det = self.mcp.call("get_specimen", id=sid)
+                    if isinstance(det, Mapping):
+                        spec.update(det)
+                except MCPError:
+                    pass
+
+            name = str(spec.get("name") or f"Specimen {sid}").strip()
+            substrate = str(spec.get("substrate") or "").strip()
+            comment = str(spec.get("comment") or "").strip()
+            outcome = str(spec.get("outcome") or "").strip()
+            folder_id = spec.get("folder_id")
+            folder_title = folder_titles.get(int(folder_id), "") if isinstance(folder_id, int) else ""
+
+            desc_parts: list[str] = []
+            if comment:
+                desc_parts.append(comment)
+            if outcome:
+                desc_parts.append(f"Outcome: {outcome}")
+
+            vals: list[dict[str, Any]] = []
+            files_list: list[dict[str, Any]] = []
+            created_dates: list[str] = []
+            seen_test_units: set[str] = set()
+
+            if self._has_tool("list_experiments"):
+                try:
+                    exps = _unwrap_list(self.mcp.call("list_experiments", specimen_id=sid), ("experiments", "items", "results"))
+                except MCPError:
+                    exps = []
+                for exp_s in exps:
+                    eid_raw = exp_s.get("id")
+                    if eid_raw is None or isinstance(eid_raw, bool):
+                        continue
+                    eid = int(eid_raw)
+                    exp = dict(exp_s)
+                    if self._has_tool("get_experiment"):
+                        try:
+                            edet = self.mcp.call("get_experiment", id=eid)
+                            if isinstance(edet, Mapping):
+                                exp.update(edet)
+                        except MCPError:
+                            pass
+                    edate = str(exp.get("date") or "").strip()
+                    if edate:
+                        created_dates.append(edate)
+                    enotes = str(exp.get("notes") or "").strip()
+                    elog_flat = _flatten_eln2_xml_log(str(exp.get("log") or ""))
+                    if enotes:
+                        desc_parts.append(f"Experiment {eid} notes: {enotes}")
+                    if elog_flat:
+                        desc_parts.append(f"Experiment {eid} log: {elog_flat[:1000]}")
+                    for idx, kp in enumerate(exp.get("key_parameters") or ()):
+                        if not isinstance(kp, Mapping):
+                            continue
+                        pname = str(kp.get("name") or "").strip()
+                        if not pname:
+                            continue
+                        pval = kp.get("value")
+                        psval = str(kp.get("s_value") or "").strip()
+                        punit = str(kp.get("unit") or "").strip()
+                        vals.append(
+                            {
+                                "id": 10_000_000 + eid * 100 + idx,
+                                "item_id": sid,
+                                "rec_type": "EXP_CONDITION",
+                                "value_type": pname,
+                                "value": psval if psval else pval,
+                                "units": punit,
+                                "description": f"Experiment {eid} ({exp.get('type') or ''})".strip(),
+                            }
+                        )
+                    for ef in exp.get("files") or ():
+                        if isinstance(ef, Mapping) and ef.get("id") is not None:
+                            files_list.append(
+                                {
+                                    "id": int(ef["id"]),
+                                    "title": str(ef.get("file_name") or ""),
+                                    "file_name": str(ef.get("file_name") or ""),
+                                    "type": str(ef.get("type") or ""),
+                                }
+                            )
+
+                    if self._has_tool("list_tests"):
+                        try:
+                            tests = _unwrap_list(
+                                self.mcp.call("list_tests", experiment_id=eid, specimen_id=sid),
+                                ("tests", "items", "results"),
+                            )
+                        except MCPError:
+                            tests = []
+                        for test_s in tests:
+                            tid_raw = test_s.get("id")
+                            if tid_raw is None or isinstance(tid_raw, bool):
+                                continue
+                            tid = int(tid_raw)
+                            test = dict(test_s)
+                            if self._has_tool("get_test"):
+                                try:
+                                    tdet = self.mcp.call("get_test", id=tid)
+                                    if isinstance(tdet, Mapping):
+                                        test.update(tdet)
+                                except MCPError:
+                                    pass
+                            ttype = str(test.get("test_type") or "").strip()
+                            tnotes = str(test.get("notes") or "").strip()
+                            if tnotes:
+                                desc_parts.append(f"Test {tid} ({ttype}) notes: {tnotes}")
+                            for idx, kr in enumerate(test.get("key_results") or ()):
+                                if not isinstance(kr, Mapping):
+                                    continue
+                                rname = str(kr.get("name") or "").strip()
+                                if not rname:
+                                    continue
+                                rval = kr.get("value")
+                                rsd = kr.get("sd")
+                                runit = str(kr.get("unit") or "").strip()
+                                rcomment = str(kr.get("comment") or "").strip()
+                                tol = float(rsd) if isinstance(rsd, (int, float)) and float(rsd) > 0.0 else None
+                                seen_test_units.add(runit.casefold())
+                                r_vtype = rname
+                                if rname.casefold() == "thickness" and "profil" in ttype.casefold():
+                                    r_vtype = "coating_thickness"
+                                elif rname.casefold() == "d" and "xrd" in ttype.casefold():
+                                    r_vtype = "multilayer_period"
+                                vals.append(
+                                    {
+                                        "id": 20_000_000 + tid * 100 + idx,
+                                        "item_id": sid,
+                                        "rec_type": "TEST_RESULT",
+                                        "value_type": r_vtype,
+                                        "value": rval,
+                                        "units": runit,
+                                        "tolerance": tol,
+                                        "description": f"{ttype} {rname}" + (f" ({rcomment})" if rcomment else ""),
+                                    }
+                                )
+                            for tf in test.get("files") or ():
+                                if isinstance(tf, Mapping) and tf.get("id") is not None:
+                                    files_list.append(
+                                        {
+                                            "id": int(tf["id"]),
+                                            "title": str(tf.get("file_name") or ""),
+                                            "file_name": str(tf.get("file_name") or ""),
+                                            "type": str(tf.get("type") or ""),
+                                        }
+                                    )
+
+            if outcome:
+                for idx, m in enumerate(_ELN2_OUTCOME_VAL_RE.finditer(outcome)):
+                    u_tok = m.group(2)
+                    if u_tok.casefold() in seen_test_units:
+                        continue
+                    vals.append(
+                        {
+                            "id": 30_000_000 + sid * 10 + idx,
+                            "item_id": sid,
+                            "rec_type": "TEST_RESULT",
+                            "value_type": _eln2_outcome_quantity(u_tok),
+                            "value": float(m.group(1)),
+                            "units": u_tok,
+                            "description": f"Specimen outcome ({outcome})",
+                        }
+                    )
+
+            prop_parts: list[str] = []
+            if substrate:
+                prop_parts.append(f"substrate: {substrate}")
+            if folder_title:
+                prop_parts.append(f"folder: {folder_title}")
+            if outcome:
+                prop_parts.append(f"outcome: {outcome}")
+
+            item_dict: dict[str, Any] = {
+                "id": sid,
+                "project_id": int(project_id),
+                "folder_id": folder_id,
+                "item_type": "Specimen",
+                "title": name,
+                "description": "\n".join(desc_parts),
+                "properties": "; ".join(prop_parts),
+                "created_date": min(created_dates) if created_dates else "",
+                "files": files_list,
+                "values": vals,
+            }
+            mat = self.resolve_material(item_dict, None)
+            if mat == "unspecified":
+                proj_mat = _extract_material_from_text(project_title)
+                if proj_mat:
+                    mat = proj_mat
+            item_dict["material"] = mat
+            items.append(item_dict)
+            values_by_item[sid] = vals
+
+        return HarvestedProject(
+            project_id=int(project_id),
+            project_title=project_title,
+            items=items,
+            values_by_item=values_by_item,
+            series=[],
+            hypotheses=[],
+            file_kv={},
+            holdout_hash=self.holdout_hash,
+        )
+
     def harvest_project(self, project_id: int) -> HarvestedProject:
         project_title = f"Project {project_id}"
         try:
@@ -321,6 +596,9 @@ class ElnGateway:
                     break
         except MCPError:
             pass
+
+        if self._has_tool("list_specimens") and not self._has_tool("list_items"):
+            return self._harvest_eln2_project(int(project_id), project_title)
 
         try:
             raw_items = self.mcp.call("list_items", project_id=project_id, include_tags=True)

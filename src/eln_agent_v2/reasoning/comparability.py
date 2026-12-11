@@ -109,13 +109,19 @@ def _is_xray_mirror_quantity(canonical_q: str | None, ontology: Ontology) -> boo
     return ontology.profile_for(canonical_q) == "xray_multilayer"
 
 
-def normalize_substrate(raw: str | None, *, default_glass: bool = False) -> tuple[str | None, bool]:
+def normalize_substrate(
+    raw: str | None,
+    *,
+    default_glass: bool = False,
+    default_substrate: str | None = None,
+) -> tuple[str | None, bool]:
+    fallback = default_substrate if default_substrate is not None else ("glass" if default_glass else None)
     if raw is None:
-        return ("glass", True) if default_glass else (None, False)
+        return (fallback, True) if fallback is not None else (None, False)
     cleaned = _collapse_ws(raw)
     lower = cleaned.casefold()
     if lower in _NULL_STRINGS:
-        return ("glass", True) if default_glass else (None, False)
+        return (fallback, True) if fallback is not None else (None, False)
     if "sapphire" in lower or "leucosapphire" in lower or _AL2O3_RE.match(lower):
         return "sapphire", False
     if "glass" in lower or lower in {"bk7", "slide", "microscope slide"}:
@@ -260,7 +266,7 @@ def extract_group_key(
         return val if val else None
     if canonical_key == "substrate":
         raw = record.substrate if record.substrate is not None else _condition_string_fallback(conds, "substrate")
-        norm, _ = normalize_substrate(raw, default_glass=_is_xray_mirror_quantity(canonical_q, ontology))
+        norm, _ = normalize_substrate(raw, default_substrate=ontology.default_substrate_for(canonical_q))
         return norm
     if canonical_key == "underlayer":
         raw = record.underlayer if record.underlayer is not None else _condition_string_fallback(conds, "underlayer")
@@ -423,7 +429,10 @@ def _assess_pair(
                 ua_low = a.unit.strip().casefold()
                 ub_low = b.unit.strip().casefold()
                 if ua_low in _XRR_NM_TOKENS or ub_low in _XRR_NM_TOKENS:
-                    notes.append("XRR/XRF 'nm' label normalized 1:1 to '\u00c5' per xrr_angstrom domain rule.")
+                    if ontology.uses_legacy_xrr_nm_1to1():
+                        notes.append("XRR/XRF 'nm' label normalized 1:1 to '\u00c5' per xrr_angstrom domain rule.")
+                    else:
+                        notes.append("Converted 'nm' to '\u00c5' using strict SI scaling (1 nm = 10 \u00c5).")
 
     if not _materials_match(a.material, b.material):
         add_mismatch("material")
@@ -431,15 +440,15 @@ def _assess_pair(
     conds_a = _canonical_conditions(a, ontology)
     conds_b = _canonical_conditions(b, ontology)
 
-    xray_a = _is_xray_mirror_quantity(qa, ontology)
-    xray_b = _is_xray_mirror_quantity(qb, ontology)
-
     raw_sub_a = a.substrate if a.substrate is not None else _condition_string_fallback(conds_a, "substrate")
     raw_sub_b = b.substrate if b.substrate is not None else _condition_string_fallback(conds_b, "substrate")
-    sub_a, def_a = normalize_substrate(raw_sub_a, default_glass=xray_a)
-    sub_b, def_b = normalize_substrate(raw_sub_b, default_glass=xray_b)
+    def_sub_a = ontology.default_substrate_for(qa)
+    def_sub_b = ontology.default_substrate_for(qb)
+    sub_a, def_a = normalize_substrate(raw_sub_a, default_substrate=def_sub_a)
+    sub_b, def_b = normalize_substrate(raw_sub_b, default_substrate=def_sub_b)
     if def_a or def_b:
-        notes.append("Defaulted omitted XRR/XRF mirror substrate to 'glass'.")
+        default_label = def_sub_a or def_sub_b or "glass"
+        notes.append(f"Defaulted omitted XRR/XRF mirror substrate to {default_label!r}.")
     if sub_a != sub_b:
         add_mismatch("substrate")
 
@@ -452,8 +461,14 @@ def _assess_pair(
     raw_sm_b = b.sputter_mode if b.sputter_mode is not None else _condition_string_fallback(conds_b, "sputter_mode")
     sm_a = normalize_sputter_mode(raw_sm_a)
     sm_b = normalize_sputter_mode(raw_sm_b)
-    if (xray_a and sm_a == "RF") or (xray_b and sm_b == "RF"):
-        notes.append("X-ray multilayer mirrors require DC_B sputtering; RF mode violates the mirror deposition rule.")
+    for q_side, sm_side in ((qa, sm_a), (qb, sm_b)):
+        rule = ontology.required_condition_rule(q_side, "sputter_mode")
+        if rule and sm_side is not None:
+            disallowed = {normalize_sputter_mode(x) for x in rule.get("disallowed", ())}
+            if sm_side in disallowed:
+                note = str(rule.get("note") or "").strip()
+                if note and note not in notes:
+                    notes.append(note)
     if sm_a != sm_b:
         add_mismatch("sputter_mode")
 

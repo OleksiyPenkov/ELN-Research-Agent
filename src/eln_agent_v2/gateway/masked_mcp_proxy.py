@@ -18,6 +18,9 @@ from eln_agent_v2.mcp_client import WRITE_TOOLS, CallLog, MCPError, StdioMCP
 _LIST_ENVELOPE_KEYS = (
     "groups",
     "items",
+    "specimens",
+    "experiments",
+    "tests",
     "values",
     "results",
     "folders",
@@ -43,7 +46,10 @@ _COUNT_KEYS = ("total", "count", "returned", "total_count", "total_points", "tot
 _ITEM_SCOPED_TOOLS = frozenset(
     {
         "get_item",
+        "get_specimen",
         "get_values",
+        "list_experiments",
+        "list_tests",
         "list_files",
         "get_item_tags",
         "get_item_links",
@@ -108,7 +114,7 @@ def _as_int(val: Any) -> int | None:
 
 
 def _item_id_of(record: Mapping[str, Any], *, allow_generic_id: bool = True) -> int | None:
-    keys = ("item_id", "id") if allow_generic_id else ("item_id",)
+    keys = ("item_id", "specimen_id", "id") if allow_generic_id else ("item_id", "specimen_id")
     for key in keys:
         val = _as_int(record.get(key))
         if val is not None and val > 0:
@@ -395,6 +401,9 @@ class MaskedMcpProxy:
 
                 i_payload = self._list_items_with_tags(pid)
                 i_rows, _ = _extract_list_envelope(i_payload, ("items", "results"))
+                if not i_rows and "list_specimens" in self._upstream_tool_names():
+                    s_payload = self._safe_upstream_payload("list_specimens", {"project_id": pid})
+                    i_rows, _ = _extract_list_envelope(s_payload, ("specimens", "items", "results"))
                 project_item_ids: list[int] = []
                 for it in i_rows or ():
                     if isinstance(it, Mapping):
@@ -1105,6 +1114,7 @@ class MaskedMcpProxy:
         if name in {
             "list_folders",
             "list_items",
+            "list_specimens",
             "query_values",
             "search",
             "search_semantic",
@@ -1117,6 +1127,7 @@ class MaskedMcpProxy:
                 key_map = {
                     "list_folders": "folders",
                     "list_items": "items",
+                    "list_specimens": "specimens",
                     "query_values": "values",
                     "search": "results",
                     "search_semantic": "groups",
@@ -1127,7 +1138,11 @@ class MaskedMcpProxy:
                 return _encode_tool_result({key_map[name]: [], "total": 0}, had_structured=False, is_json=True)
             if req_fid is not None and req_fid in self._hidden_folder_ids:
                 self._record_audit(name, "masked", args)
-                key_name = "items" if name == "list_items" else ("groups" if name == "search_semantic" else "results")
+                key_name = (
+                    "specimens"
+                    if name == "list_specimens"
+                    else ("items" if name == "list_items" else ("groups" if name == "search_semantic" else "results"))
+                )
                 return _encode_tool_result({key_name: [], "total": 0}, had_structured=False, is_json=True)
 
         try:
@@ -1226,8 +1241,8 @@ class MaskedMcpProxy:
                     visible.append(cleaned)
                 return _rebuild_list_envelope(payload, key, visible), None
 
-        if name == "list_items":
-            rows, key = _extract_list_envelope(payload, ("items", "results"))
+        if name in {"list_items", "list_specimens"}:
+            rows, key = _extract_list_envelope(payload, ("specimens", "items", "results"))
             if rows is not None:
                 visible = [
                     self._sanitize_item_dict(it)
@@ -1236,7 +1251,7 @@ class MaskedMcpProxy:
                 ]
                 return _rebuild_list_envelope(payload, key, visible), None
 
-        if name == "get_item":
+        if name in {"get_item", "get_specimen"}:
             if isinstance(payload, Mapping):
                 self._index_item_record(payload)
                 self._recompute_hidden()
@@ -1244,6 +1259,21 @@ class MaskedMcpProxy:
                     iid = _item_id_of(payload)
                     return None, f"Item {iid} not found"
                 return self._sanitize_item_dict(payload), None
+
+        if name in {"list_experiments", "list_tests"}:
+            rows, key = _extract_list_envelope(payload, ("experiments", "tests", "results", "items"))
+            if rows is not None:
+                visible = [
+                    r for r in rows
+                    if not isinstance(r, Mapping) or self._is_record_visible(r, allow_generic_id=False)
+                ]
+                return _rebuild_list_envelope(payload, key, visible), None
+
+        if name in {"get_experiment", "get_test"}:
+            if isinstance(payload, Mapping):
+                if not self._is_record_visible(payload, allow_generic_id=False):
+                    return None, "Record not found"
+                return dict(payload), None
 
         if name == "get_item_links":
             rows, key = _extract_list_envelope(payload, ("links", "items", "results"))

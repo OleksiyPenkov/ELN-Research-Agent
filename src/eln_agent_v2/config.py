@@ -33,6 +33,7 @@ class AgentConfig:
     llm_thinking: str = ""
     enable_stage2_parser: bool = True
     llm_temperature: float | None = 0.2
+    site_profile: str = "strict_si"
 
 
 def _parse_bool(raw: str | None, default: bool) -> bool:
@@ -120,4 +121,5 @@ def load_config(env: Mapping[str, str] | None = None) -> AgentConfig:
         llm_thinking=llm_thinking,
         enable_stage2_parser=_parse_bool(src.get("ELN_AGENT_STAGE2_PARSER"), True),
         llm_temperature=_parse_optional_float(src.get("ELN_AGENT_LLM_TEMPERATURE"), 0.2),
+        site_profile=src.get("ELN_AGENT_SITE_PROFILE", "").strip() or "strict_si",
     )

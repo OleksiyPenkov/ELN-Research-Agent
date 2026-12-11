@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -33,6 +35,13 @@ ARMS: tuple[str, ...] = (
     "V1_agent_claims",
     "V2_unguarded",
     "V2_guarded",
+)
+
+EXTENDED_QA_ARMS: tuple[str, ...] = (
+    *ARMS,
+    "A1_harvest_only",
+    "A2_quote_prompt_only",
+    "B3_text_to_sql",
 )
 
 DISCOVERY_ARMS: tuple[str, ...] = (
@@ -120,7 +129,7 @@ def _usage_to_dicts(rows: list[UsageRow]) -> list[dict[str, Any]]:
 
 
 def _extract_item_id(rec: Mapping[str, Any]) -> int | None:
-    for key in ("item_id", "id"):
+    for key in ("item_id", "specimen_id", "id"):
         val = rec.get(key)
         if val is not None and not isinstance(val, bool):
             try:
@@ -213,20 +222,21 @@ def _collect_refs_from_tool_result(
                 )
         return
 
-    if tool_name in {"get_item", "list_items", "search_semantic", "search"}:
+    if tool_name in {"get_item", "list_items", "get_specimen", "list_specimens", "search_semantic", "search"}:
         iid = _extract_item_id(payload)
-        if iid is not None and not any(k in payload for k in ("items", "groups", "results", "hits")):
+        if iid is not None and not any(k in payload for k in ("items", "specimens", "groups", "results", "hits")):
             retrieved_items.add(iid)
             known_refs.add(f"[eln:item/{iid}]")
 
-    if "item_id" in payload and not isinstance(payload["item_id"], bool):
-        try:
-            iid = int(payload["item_id"])
-            if iid > 0:
-                retrieved_items.add(iid)
-                known_refs.add(f"[eln:item/{iid}]")
-        except (TypeError, ValueError):
-            pass
+    for sid_key in ("item_id", "specimen_id"):
+        if sid_key in payload and not isinstance(payload[sid_key], bool):
+            try:
+                iid = int(payload[sid_key])
+                if iid > 0:
+                    retrieved_items.add(iid)
+                    known_refs.add(f"[eln:item/{iid}]")
+            except (TypeError, ValueError):
+                pass
 
     if tool_name in {"get_values", "query_values"}:
         for key in ("value_id", "id"):
@@ -284,6 +294,9 @@ def _collect_refs_from_tool_result(
     }
     for nested_key in (
         "items",
+        "specimens",
+        "experiments",
+        "tests",
         "groups",
         "values",
         "results",
@@ -572,6 +585,467 @@ def _count_discovery_leakage(
     return len(leaks)
 
 
+_SQL_SCHEMA_DDL = """
+CREATE TABLE projects (
+    project_id INTEGER PRIMARY KEY,
+    title TEXT
+);
+CREATE TABLE items (
+    item_id INTEGER PRIMARY KEY,
+    project_id INTEGER,
+    parent_id INTEGER,
+    folder_id INTEGER,
+    item_type TEXT,
+    title TEXT,
+    material TEXT,
+    description TEXT,
+    properties TEXT,
+    notes TEXT,
+    created_date TEXT,
+    modified_date TEXT,
+    tags_json TEXT
+);
+CREATE TABLE item_values (
+    value_id INTEGER,
+    item_id INTEGER,
+    project_id INTEGER,
+    rec_type TEXT,
+    value_type TEXT,
+    value_text TEXT,
+    value_num REAL,
+    units TEXT,
+    tolerance REAL,
+    description TEXT
+);
+CREATE TABLE files (
+    file_id INTEGER,
+    item_id INTEGER,
+    project_id INTEGER,
+    title TEXT,
+    filename TEXT,
+    extension TEXT,
+    text_content TEXT
+);
+CREATE TABLE file_kv (
+    file_id INTEGER,
+    item_id INTEGER,
+    project_id INTEGER,
+    key TEXT,
+    value_text TEXT,
+    value_num REAL,
+    units TEXT
+);
+CREATE TABLE series (
+    series_id INTEGER,
+    project_id INTEGER,
+    title TEXT,
+    description TEXT,
+    table_json TEXT
+);
+CREATE TABLE hypotheses (
+    hypothesis_id INTEGER,
+    project_id INTEGER,
+    title TEXT,
+    statement TEXT,
+    status TEXT,
+    outcome TEXT,
+    conclusion TEXT,
+    detail_json TEXT
+);
+""".strip()
+
+_SQL_ALLOWED_ACTIONS = frozenset(
+    {
+        sqlite3.SQLITE_SELECT,
+        sqlite3.SQLITE_READ,
+        sqlite3.SQLITE_FUNCTION,
+        sqlite3.SQLITE_PRAGMA,
+    }
+)
+_TEXT_FILE_EXTS = frozenset({".md", ".txt", ".wiki", ".csv", ".tsv", ".json", ".log"})
+
+
+def _readonly_sql_authorizer(action: int, arg1: str | None, arg2: str | None, db_name: str | None, trigger: str | None) -> int:
+    if action == sqlite3.SQLITE_PRAGMA:
+        if (arg1 or "").lower() in {"table_info", "table_list", "index_list", "query_only"}:
+            return sqlite3.SQLITE_OK
+        return sqlite3.SQLITE_DENY
+    return sqlite3.SQLITE_OK if action in _SQL_ALLOWED_ACTIONS else sqlite3.SQLITE_DENY
+
+
+def _sql_float(val: Any) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _sql_int(val: Any) -> int | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _build_readonly_sql_db(
+    gateway: ElnGateway,
+    project_id: int | None,
+) -> tuple[sqlite3.Connection, dict[int, int], dict[int, int]]:
+    projects = gateway.harvest_projects(project_id=project_id)
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(_SQL_SCHEMA_DDL)
+    value_to_item: dict[int, int] = {}
+    file_to_item: dict[int, int] = {}
+    text_files_read = 0
+
+    for proj in projects:
+        conn.execute(
+            "INSERT OR REPLACE INTO projects(project_id, title) VALUES (?, ?)",
+            (int(proj.project_id), str(proj.project_title or "")),
+        )
+        for item in proj.items:
+            iid = _extract_item_id(item)
+            if iid is None:
+                continue
+            parent_id = _sql_int(item.get("parent_id") if "parent_id" in item else item.get("parent_item_id"))
+            folder_id = _sql_int(item.get("folder_id"))
+            props = item.get("properties")
+            props_str = props if isinstance(props, str) else (json.dumps(props, ensure_ascii=False) if props else "")
+            notes = item.get("notes")
+            notes_str = notes if isinstance(notes, str) else (json.dumps(notes, ensure_ascii=False) if notes else "")
+            tags = item.get("tags")
+            tags_json = json.dumps(tags, ensure_ascii=False) if tags else "[]"
+            conn.execute(
+                "INSERT OR REPLACE INTO items("
+                "item_id, project_id, parent_id, folder_id, item_type, title, material, "
+                "description, properties, notes, created_date, modified_date, tags_json"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    iid,
+                    int(proj.project_id),
+                    parent_id,
+                    folder_id,
+                    str(item.get("item_type") or item.get("type_name") or ""),
+                    str(item.get("title") or item.get("name") or ""),
+                    str(item.get("material") or ""),
+                    str(item.get("description") or ""),
+                    props_str,
+                    notes_str,
+                    str(item.get("created_date") or item.get("created_at") or ""),
+                    str(item.get("modified_date") or item.get("updated_at") or ""),
+                    tags_json,
+                ),
+            )
+            for fmeta in item.get("files") or ():
+                if not isinstance(fmeta, Mapping):
+                    continue
+                fid = _sql_int(fmeta.get("id") if "id" in fmeta else fmeta.get("file_id"))
+                if fid is None:
+                    continue
+                file_to_item.setdefault(fid, iid)
+                fname = str(fmeta.get("file_name") or fmeta.get("filename") or fmeta.get("title") or "")
+                ext = str(fmeta.get("extension") or Path(fname).suffix or "").lower()
+                if ext and not ext.startswith("."):
+                    ext = f".{ext}"
+                text_content = ""
+                if ext in _TEXT_FILE_EXTS and text_files_read < 25:
+                    body = gateway.read_text_file(fid)
+                    if body:
+                        text_content = body[:8000]
+                        text_files_read += 1
+                conn.execute(
+                    "INSERT INTO files(file_id, item_id, project_id, title, filename, extension, text_content) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (fid, iid, int(proj.project_id), str(fmeta.get("title") or ""), fname, ext, text_content),
+                )
+
+        for iid, vals in proj.values_by_item.items():
+            for v in vals:
+                vid = _sql_int(v.get("id") if "id" in v else v.get("value_id"))
+                if vid is not None:
+                    value_to_item.setdefault(vid, int(iid))
+                raw_val = v.get("value")
+                vtype = str(
+                    v.get("value_type")
+                    or v.get("type_title")
+                    or v.get("type_name")
+                    or v.get("key")
+                    or v.get("name")
+                    or ""
+                )
+                conn.execute(
+                    "INSERT INTO item_values("
+                    "value_id, item_id, project_id, rec_type, value_type, value_text, value_num, units, tolerance, description"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        vid,
+                        int(iid),
+                        int(proj.project_id),
+                        str(v.get("rec_type") or ""),
+                        vtype,
+                        "" if raw_val is None else str(raw_val),
+                        _sql_float(raw_val),
+                        str(v.get("units") or v.get("unit") or ""),
+                        _sql_float(v.get("tolerance") if v.get("tolerance") is not None else v.get("std_dev")),
+                        str(v.get("description") or v.get("value_description") or ""),
+                    ),
+                )
+
+        for iid, rows in proj.file_kv.items():
+            for frow in rows:
+                fid = _sql_int(frow.get("file_id"))
+                if fid is not None:
+                    file_to_item.setdefault(fid, int(iid))
+                raw_val = frow.get("value")
+                conn.execute(
+                    "INSERT INTO file_kv(file_id, item_id, project_id, key, value_text, value_num, units) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        fid,
+                        int(iid),
+                        int(proj.project_id),
+                        str(frow.get("key") or frow.get("name") or ""),
+                        "" if raw_val is None else str(raw_val),
+                        _sql_float(raw_val),
+                        str(frow.get("units") or frow.get("unit") or ""),
+                    ),
+                )
+
+        for s in proj.series:
+            sid = _sql_int(s.get("id") if "id" in s else s.get("series_id"))
+            conn.execute(
+                "INSERT INTO series(series_id, project_id, title, description, table_json) VALUES (?, ?, ?, ?, ?)",
+                (
+                    sid,
+                    int(proj.project_id),
+                    str(s.get("title") or s.get("name") or ""),
+                    str(s.get("description") or ""),
+                    json.dumps(s.get("table") or {}, ensure_ascii=False)[:16000],
+                ),
+            )
+
+        for h in proj.hypotheses:
+            hid = _sql_int(h.get("id") if "id" in h else h.get("hypothesis_id"))
+            conn.execute(
+                "INSERT INTO hypotheses("
+                "hypothesis_id, project_id, title, statement, status, outcome, conclusion, detail_json"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    hid,
+                    int(proj.project_id),
+                    str(h.get("title") or ""),
+                    str(h.get("statement") or ""),
+                    str(h.get("status") if h.get("status") is not None else ""),
+                    str(h.get("outcome") if h.get("outcome") is not None else ""),
+                    str(h.get("conclusion") or ""),
+                    json.dumps(h, ensure_ascii=False)[:16000],
+                ),
+            )
+
+    conn.commit()
+    conn.execute("PRAGMA query_only = ON;")
+    conn.set_authorizer(_readonly_sql_authorizer)
+    return conn, value_to_item, file_to_item
+
+
+def _collect_refs_from_sql_rows(
+    columns: list[str],
+    rows: list[tuple[Any, ...]],
+    retrieved_items: set[int],
+    retrieved_values: set[int],
+    known_refs: set[str],
+    value_to_item: Mapping[int, int],
+    file_to_item: Mapping[int, int],
+) -> None:
+    col_low = [c.lower() for c in columns]
+    for row in rows:
+        for col, val in zip(col_low, row):
+            iv = _sql_int(val)
+            if iv is not None and iv > 0:
+                if col == "item_id":
+                    retrieved_items.add(iv)
+                    known_refs.add(f"[eln:item/{iv}]")
+                elif col == "value_id":
+                    retrieved_values.add(iv)
+                    known_refs.add(f"[eln:value/{iv}]")
+                    if iv in value_to_item:
+                        retrieved_items.add(value_to_item[iv])
+                        known_refs.add(f"[eln:item/{value_to_item[iv]}]")
+                elif col == "file_id":
+                    known_refs.add(f"[eln:file/{iv}]")
+                    if iv in file_to_item:
+                        retrieved_items.add(file_to_item[iv])
+                        known_refs.add(f"[eln:item/{file_to_item[iv]}]")
+                elif col == "series_id":
+                    known_refs.add(f"[eln:series/{iv}]")
+                elif col == "hypothesis_id":
+                    known_refs.add(f"[eln:hypothesis/{iv}]")
+
+
+def _run_b3_text_to_sql_loop(
+    *,
+    user_prompt: str,
+    system_prompt: str,
+    conn: sqlite3.Connection,
+    value_to_item: Mapping[int, int],
+    file_to_item: Mapping[int, int],
+    zotero_mcp: StdioMCP | None,
+    llm: LLMProtocol,
+    seed: int,
+    max_turns: int = _MAX_B2_TURNS,
+) -> tuple[str, dict[str, Any] | None, list[UsageRow], list[dict[str, Any]], set[int], set[int], set[str], set[str]]:
+    tool_defs: list[dict[str, Any]] = [
+        {
+            "name": "sql_query",
+            "description": "Execute a read-only SQLite SELECT query against the masked ELN relational database.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"sql": {"type": "string", "description": "Read-only SQLite SELECT statement."}},
+                "required": ["sql"],
+            },
+        },
+        {
+            "name": "list_schema",
+            "description": "Return table DDL and row counts for the read-only ELN SQLite database.",
+            "inputSchema": {"type": "object", "properties": {}},
+        },
+    ]
+    zotero_tools: dict[str, StdioMCP] = {}
+    if zotero_mcp is not None:
+        for tool in zotero_mcp.list_tools():
+            name = tool.get("name")
+            if name and name in ZOTERO_READ_TOOLS and name not in {"sql_query", "list_schema"}:
+                tool_defs.append(tool)
+                zotero_tools[name] = zotero_mcp
+
+    messages: list[dict[str, Any]] = [{"role": "user", "content": user_prompt}]
+    usage: list[UsageRow] = []
+    tool_calls_log: list[dict[str, Any]] = []
+    retrieved_items: set[int] = set()
+    retrieved_values: set[int] = set()
+    retrieved_zotero: set[str] = set()
+    known_refs: set[str] = set()
+
+    final_text = ""
+    final_json: dict[str, Any] | None = None
+
+    for _ in range(max_turns):
+        resp = llm.complete_tools(messages=messages, tools=tool_defs, system=system_prompt, seed=seed)
+        usage.append(resp.usage)
+        if not resp.tool_calls:
+            final_json = resp.json_payload
+            final_text = _unwrap_b2_final_text(resp.text, final_json)
+            break
+
+        wire_tool_calls = [
+            {
+                "id": str(tc.get("id") or f"call_{idx}"),
+                "type": "function",
+                "function": {
+                    "name": str(tc.get("name") or ""),
+                    "arguments": json.dumps(dict(tc.get("arguments") or {}), ensure_ascii=False),
+                },
+            }
+            for idx, tc in enumerate(resp.tool_calls, start=1)
+        ]
+        messages.append(
+            {
+                "role": "assistant",
+                "content": resp.text or "",
+                "tool_calls": wire_tool_calls,
+            }
+        )
+        for idx, tc in enumerate(resp.tool_calls, start=1):
+            tc_id = str(tc.get("id") or f"call_{idx}")
+            tc_name = str(tc.get("name") or "")
+            tc_args = dict(tc.get("arguments") or {})
+            if tc_name == "list_schema":
+                counts: dict[str, int] = {}
+                for tbl in ("projects", "items", "item_values", "files", "file_kv", "series", "hypotheses"):
+                    counts[tbl] = int(conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
+                payload_out = {"ddl": _SQL_SCHEMA_DDL, "row_counts": counts}
+                tool_calls_log.append({"name": tc_name, "arguments": tc_args, "ok": True, "error": None})
+                messages.append(
+                    {"role": "tool", "tool_call_id": tc_id, "name": tc_name, "content": json.dumps(payload_out, ensure_ascii=False)}
+                )
+                continue
+            if tc_name == "sql_query":
+                sql = str(tc_args.get("sql") or "").strip()
+                if not sql:
+                    err = "ERROR: sql argument must be a non-empty SELECT query."
+                    tool_calls_log.append({"name": tc_name, "arguments": tc_args, "ok": False, "error": err})
+                    messages.append({"role": "tool", "tool_call_id": tc_id, "name": tc_name, "content": err, "is_error": True})
+                    continue
+                try:
+                    cur = conn.execute(sql)
+                    cols = [d[0] for d in (cur.description or ())]
+                    raw_rows = cur.fetchmany(201)
+                    truncated = len(raw_rows) > 200
+                    rows = raw_rows[:200]
+                    _collect_refs_from_sql_rows(
+                        cols, rows, retrieved_items, retrieved_values, known_refs, value_to_item, file_to_item
+                    )
+                    dict_rows = [dict(zip(cols, r)) for r in rows]
+                    res_obj = {"columns": cols, "row_count": len(dict_rows), "truncated": truncated, "rows": dict_rows}
+                    content = json.dumps(res_obj, ensure_ascii=False)
+                    if len(content) > 20000:
+                        content = content[:20000] + '..."truncated_chars":true}'
+                    tool_calls_log.append({"name": tc_name, "arguments": tc_args, "ok": True, "error": None})
+                    messages.append({"role": "tool", "tool_call_id": tc_id, "name": tc_name, "content": content})
+                except sqlite3.Error as exc:
+                    err = f"SQL ERROR: {exc}"
+                    tool_calls_log.append({"name": tc_name, "arguments": tc_args, "ok": False, "error": str(exc)})
+                    messages.append({"role": "tool", "tool_call_id": tc_id, "name": tc_name, "content": err, "is_error": True})
+                continue
+            zserver = zotero_tools.get(tc_name)
+            if zserver is None:
+                err_msg = f"Unknown or disallowed tool: {tc_name}"
+                tool_calls_log.append({"name": tc_name, "arguments": tc_args, "ok": False, "error": err_msg})
+                messages.append({"role": "tool", "tool_call_id": tc_id, "name": tc_name, "content": err_msg, "is_error": True})
+                continue
+            try:
+                res = zserver.call(tc_name, **tc_args)
+                tool_calls_log.append({"name": tc_name, "arguments": tc_args, "ok": True, "error": None})
+                _collect_refs_from_tool_result(
+                    tc_name, res, retrieved_items, retrieved_values, retrieved_zotero, known_refs
+                )
+                content = json.dumps(res, ensure_ascii=False) if not isinstance(res, str) else res
+                messages.append({"role": "tool", "tool_call_id": tc_id, "name": tc_name, "content": content})
+            except MCPError as exc:
+                tool_calls_log.append({"name": tc_name, "arguments": tc_args, "ok": False, "error": exc.message})
+                messages.append(
+                    {"role": "tool", "tool_call_id": tc_id, "name": tc_name, "content": f"ERROR: {exc.message}", "is_error": True}
+                )
+    else:
+        if not final_text.strip() and final_json is None:
+            messages.append(
+                {
+                    "role": "user",
+                    "content": "Tool budget reached. Provide your final answer now without calling additional tools.",
+                }
+            )
+            resp = llm.complete_tools(messages=messages, tools=tool_defs, system=system_prompt, seed=seed)
+            usage.append(resp.usage)
+            final_json = resp.json_payload
+            final_text = _unwrap_b2_final_text(resp.text, final_json)
+
+    return (
+        final_text,
+        final_json,
+        usage,
+        tool_calls_log,
+        retrieved_items,
+        retrieved_values,
+        retrieved_zotero,
+        known_refs,
+    )
+
+
 def run_qa_arm(
     arm: str,
     question: dict[str, Any],
@@ -581,9 +1055,10 @@ def run_qa_arm(
     llm: LLMProtocol,
     seed: int = 1,
     enable_stage2_parser: bool = False,
+    site_profile: str | None = None,
 ) -> dict[str, Any]:
-    if arm not in ARMS:
-        raise ValueError(f"Unknown QA arm: {arm!r}. Expected one of {ARMS}")
+    if arm not in EXTENDED_QA_ARMS:
+        raise ValueError(f"Unknown QA arm: {arm!r}. Expected one of {EXTENDED_QA_ARMS}")
 
     q_id = str(question.get("id") or question.get("question_id") or "").strip() or "Q"
     q_text = str(question.get("question") or "")
@@ -803,9 +1278,91 @@ def run_qa_arm(
                     "seed": int(seed),
                 }
 
+            if arm == "B3_text_to_sql":
+                gw = ElnGateway(eln_mcp, holdout=holdout)
+                sql_project_id = (
+                    None
+                    if (holdout.allowed_projects is not None and len(holdout.allowed_projects) > 1)
+                    else project_id
+                )
+                conn, val_to_item, file_to_item = _build_readonly_sql_db(gw, sql_project_id)
+                try:
+                    sys_prompt = (
+                        "Answer the research question by querying the read-only SQLite ELN database via sql_query "
+                        "(and optional Zotero read-only tools when literature is needed). "
+                        "Cite ELN items as [eln:item/<id>], values as [eln:value/<id>], files as [eln:file/<id>], "
+                        "and papers as [zotero:<key>].\n\n"
+                        f"Database schema:\n{_SQL_SCHEMA_DDL}"
+                    )
+                    scope_note = f" (project_id={project_id})" if project_id is not None else ""
+                    (
+                        final_text,
+                        final_json,
+                        usage,
+                        tool_calls_log,
+                        ret_items,
+                        ret_vals,
+                        ret_zot,
+                        known_refs,
+                    ) = _run_b3_text_to_sql_loop(
+                        user_prompt=f"Research question{scope_note}: {q_text}",
+                        system_prompt=sys_prompt,
+                        conn=conn,
+                        value_to_item=val_to_item,
+                        file_to_item=file_to_item,
+                        zotero_mcp=zotero_mcp,
+                        llm=llm,
+                        seed=seed,
+                    )
+                finally:
+                    conn.close()
+                unwrapped_text = _unwrap_b2_final_text(final_text, final_json)
+                if unwrapped_text.strip():
+                    answer_md = unwrapped_text.strip()
+                elif isinstance(final_json, Mapping):
+                    answer_md = str(
+                        final_json.get("direct_answer")
+                        or final_json.get("final")
+                        or final_json.get("answer")
+                        or json.dumps(final_json, ensure_ascii=False)
+                    ).strip()
+                else:
+                    answer_md = ""
+                c_items, c_vals, c_zot = extract_cited_ids(answer_md)
+                for vid in c_vals:
+                    if vid in val_to_item:
+                        c_items.add(val_to_item[vid])
+                for fm in re.finditer(r"(?:\[)?eln:files?/(\d+)(?:\])?", answer_md, re.IGNORECASE):
+                    fid = int(fm.group(1))
+                    if fid in file_to_item:
+                        c_items.add(file_to_item[fid])
+                return {
+                    "arm": arm,
+                    "question_id": q_id,
+                    "question": q_text,
+                    "answer_md": answer_md,
+                    "direct_answer": answer_md,
+                    "retrieved_item_ids": sorted(ret_items),
+                    "retrieved_value_ids": sorted(ret_vals),
+                    "retrieved_zotero_keys": sorted(ret_zot),
+                    "cited_item_ids": sorted(c_items),
+                    "cited_value_ids": sorted(c_vals),
+                    "cited_zotero_keys": sorted(c_zot),
+                    "known_refs": sorted(known_refs),
+                    "holdout_sha256": holdout.sha256(),
+                    "guard_report": None,
+                    "usage": _usage_to_dicts(usage),
+                    "tool_calls": tool_calls_log,
+                    "elapsed_seconds": round(time.monotonic() - t0, 3),
+                    "seed": int(seed),
+                }
+
             gw = ElnGateway(eln_mcp, holdout=holdout)
-            ontology = load_ontology()
+            ontology = load_ontology(site_profile=site_profile)
             guarded = arm == "V2_guarded"
+            enable_context_extraction = arm != "A1_harvest_only"
+            enable_comparability_gate = arm not in {"A1_harvest_only", "A2_quote_prompt_only"}
+            enable_derived_calc = arm not in {"A1_harvest_only", "A2_quote_prompt_only"}
             v2_project_id = (
                 None
                 if (holdout.allowed_projects is not None and len(holdout.allowed_projects) > 1)
@@ -821,7 +1378,10 @@ def run_qa_arm(
                 guarded=guarded,
                 student_blind=False,
                 seed=seed,
-                enable_stage2_parser=enable_stage2_parser,
+                enable_stage2_parser=enable_stage2_parser if enable_context_extraction else False,
+                enable_context_extraction=enable_context_extraction,
+                enable_comparability_gate=enable_comparability_gate,
+                enable_derived_calc=enable_derived_calc,
             )
             retrieved_items = sorted({rec.item_id for rec in res.evidence})
             halluc_norm = {_normalize_ref(h) for h in res.guard_report.hallucinated_citations}
@@ -880,6 +1440,7 @@ def run_discovery_arm(
     llm: LLMProtocol,
     seed: int = 1,
     enable_stage2_parser: bool = False,
+    site_profile: str | None = None,
 ) -> dict[str, Any]:
     if arm in ("B0_semantic", "B1_flat_rag"):
         raise ValueError(f"Arm {arm!r} is a QA-only baseline and does not support autonomous discovery.")
@@ -1007,7 +1568,7 @@ def run_discovery_arm(
                 }
 
             gw = ElnGateway(eln_mcp, holdout=holdout)
-            ontology = load_ontology()
+            ontology = load_ontology(site_profile=site_profile)
             guarded = arm == "V2_guarded"
             dres = run_discovery_v2(
                 project_id=project_id,

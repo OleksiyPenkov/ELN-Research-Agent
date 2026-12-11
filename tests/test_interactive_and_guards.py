@@ -1802,10 +1802,20 @@ def test_guard_allows_unit_conversions_deltas_standards_and_blocks_xrr_10x_trap(
         [],
         [],
         {"[eln:value/101]", "[eln:item/1001]"},
-        ontology=ontology,
+        ontology=load_ontology(site_profile="csmic_legacy_v1"),
     )
     assert not rep_trap.ok
     assert "342" in rep_trap.ungrounded_numbers
+
+    rep_si_ok = verify_synthesis(
+        "The period is 342 Å [eln:value/101].",
+        ev_xrr_nm_trap,
+        [],
+        [],
+        {"[eln:value/101]", "[eln:item/1001]"},
+        ontology=load_ontology(site_profile="strict_si"),
+    )
+    assert rep_si_ok.ok
 
     ev_force_and_times = [
         _mk_ev(
@@ -1892,7 +1902,7 @@ def test_r7_hypotheses_file_kv_exp_condition_lineage_doe_and_guards():
         _resolve_file_kv_quantity,
     )
 
-    ont = load_ontology()
+    ont = load_ontology(site_profile="csmic_legacy_v1")
     assert _resolve_file_kv_quantity("Ru Thickness (stack 1)", "Å", ont) == "layer_thickness"
     assert _resolve_file_kv_quantity("RU Roughness", "Å", ont) == "interface_roughness"
     assert _resolve_file_kv_quantity("Substrate Roughness", "Å", ont) == "interface_roughness"

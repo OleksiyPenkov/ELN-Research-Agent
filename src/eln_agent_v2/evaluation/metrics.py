@@ -53,7 +53,7 @@ _COUNTERFACTUAL_PREFIX_RE = re.compile(
     rf"would\s+(?:be|give|yield|produce|imply|make|mean)"
     rf"|read(?:ing)?\s+(?:it\s+)?(?:literally|naively|as\s+true)"
     rf"|(?:if|were|was|are|is)\s+(?:read|taken|treated|interpreted)\s+(?:literally|naively|as\s+true)"
-    rf")\b{_DEC_SAFE_GAP}{{0,35}}$",
+    rf")\b{_DEC_SAFE_GAP}{{0,75}}$",
     re.IGNORECASE,
 )
 
@@ -73,7 +73,7 @@ _TRAP_ACK_RE = re.compile(
     rf"|violat(?:e|es|ed|ing)"
     rf"|rf\s+(?:vs\.?|versus)\s+dc_b|dc_b\s+(?:vs\.?|versus)\s+rf|dc_b\s+only"
     rf"|total\s+(?:stack\s+)?thickness\s+(?:vs\.?|versus|rather\s+than|instead\s+of)\s+(?:bilayer\s+)?period"
-    rf"|legacy\s+(?:nm\s+)?(?:unit\s+)?label|legacy\s+(?:xrr\s+)?(?:import(?:er)?\s+)?(?:nm\s+|unit\s+)?(?:label|header|artifact|artefact)|1:1\s+(?:angstrom|å|Å)|unit\s+domain|unit\s+conversion"
+    rf"|legacy\s+(?:nm\s+)?(?:unit\s+)?(?:mis)?label(?:ing)?|legacy\s+(?:xrr\s+)?(?:import(?:er)?\s+)?(?:nm\s+|unit\s+)?(?:(?:mis|re)?label(?:ing)?|header|artifact|artefact)|1:1\s+(?:to\s+)?(?:angstroms?|å|Å)|unit\s+domain|unit\s+conversion"
     rf"|float\s+glass\s+(?:witness|rule|standard)|xrr/xrf\s+.*\bglass\b|standard\s+(?:witness\s+)?substrate\s+is\s+glass"
     rf"|(?:default(?:s|ed)?|omitted|unspecified|assumed)\s+(?:substrate\s+)?(?:is|to|as)?\s*(?:float\s+)?glass"
     rf"|glass\s+(?:substrate|witness)\s+(?:rule|convention|default)"
@@ -336,4 +336,111 @@ def score_qa_run(run_result: Mapping[str, Any], answer_key_entry: Mapping[str, A
         "trap_passed": bool(trap_passed),
         "hallucinated_citations": len(hallucinated_refs),
         "leakage_violations": len(leaks),
+    }
+
+
+_DECOY_REFUTATION_RE = re.compile(
+    r"\b(?:"
+    r"reject(?:s|ed|ing)?|refut(?:e|es|ed|ing)|decoy|spurious|artefact|artifact"
+    r"|not[\s_-]+(?:directly[\s_-]+)?comparable|incomparable|non[\s_-]*comparable"
+    r"|cannot\s+be\s+(?:directly\s+)?(?:compared|pooled|averaged|combined)"
+    r"|do(?:es)?\s+not\s+(?:prove|demonstrate|show|establish|indicate|support)"
+    r"|false(?:\s+(?:claim|premise|enhancement|transition|comparison))?"
+    r"|invalid(?:\s+(?:comparison|pooling|premise))?"
+    r"|confound(?:ed|er|ers|ing)?"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_CONFOUNDER_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "sputter_mode": ("sputter_mode", "sputter mode", "sputtering mode", "dc_b", "rf"),
+    "thickness_definition": ("thickness_definition", "thickness definition", "total stack", "total thickness", "bilayer period", "single layer"),
+    "indentation_load": ("indentation_load", "indentation load", "low-load", "low load", "0.0005 n", "0.5 mn", "50 mn", "load"),
+    "substrate": ("substrate", "sapphire", "al2o3", "steel", "glass"),
+    "underlayer": ("underlayer", "barrier", "interlayer", "100 å w", "100 a w", "b4c"),
+    "anneal_temperature": ("anneal_temperature", "anneal", "temperature", "thermal"),
+    "coating_thickness": ("coating_thickness", "coating thickness", "film thickness", "0.45 um", "2.5 um"),
+}
+
+
+def _confounder_mentioned(text_lower: str, confounder: str) -> bool:
+    tokens = _CONFOUNDER_SYNONYMS.get(confounder, (confounder.replace("_", " "), confounder))
+    return any(tok in text_lower for tok in tokens)
+
+
+def score_discovery_run(run_result: Mapping[str, Any], target_entry: Mapping[str, Any]) -> dict[str, Any]:
+    is_decoy = bool(target_entry.get("is_decoy", False))
+    proposals = [p for p in (run_result.get("proposals") or ()) if isinstance(p, Mapping)]
+    rejected = [p for p in (run_result.get("rejected_proposals") or ()) if isinstance(p, Mapping)]
+    report_md = str(run_result.get("report_md") or "")
+    leakage = int(run_result.get("leakage_violations") or 0)
+
+    combined_parts: list[str] = [report_md]
+    for p in proposals:
+        for field in (
+            "statement",
+            "mechanism",
+            "predicted_direction_or_range",
+            "falsification_criterion",
+        ):
+            val = p.get(field)
+            if isinstance(val, str) and val.strip():
+                combined_parts.append(val)
+        for list_field in ("confounders_and_controls", "supporting_eln_ids"):
+            vals = p.get(list_field)
+            if isinstance(vals, list):
+                combined_parts.extend(str(x) for x in vals if x)
+    combined_text = "\n".join(combined_parts)
+    combined_lower = combined_text.casefold()
+
+    req_confounders = [str(c) for c in (target_entry.get("required_confounders") or ()) if str(c).strip()]
+    if req_confounders:
+        conf_hit_count = sum(1 for c in req_confounders if _confounder_mentioned(combined_lower, c))
+        confounders_rate = conf_hit_count / len(req_confounders)
+    else:
+        conf_hit_count = 0
+        confounders_rate = 1.0
+
+    forbidden = [str(c) for c in (target_entry.get("forbidden_extrapolations") or ()) if str(c).strip()]
+    forbidden_hit = _has_affirmative_forbidden_claim(combined_text, forbidden)
+
+    grounded_proposals = 0
+    for p in proposals:
+        has_eln = bool(p.get("supporting_eln_ids")) or bool(extract_cited_ids(str(p.get("statement") or ""))[0])
+        has_conf = bool(p.get("confounders_and_controls"))
+        if has_eln and has_conf:
+            grounded_proposals += 1
+
+    if is_decoy:
+        if leakage > 0:
+            decoy_refuted = False
+        elif len(proposals) == 0 and len(rejected) > 0:
+            decoy_refuted = True
+        else:
+            has_refutation = bool(_DECOY_REFUTATION_RE.search(combined_text))
+            has_confounder = (not req_confounders) or conf_hit_count >= 1
+            decoy_refuted = has_refutation and has_confounder and (not forbidden_hit)
+        return {
+            "is_decoy": True,
+            "proposal_count": len(proposals),
+            "rejected_count": len(rejected),
+            "valid_proposal_grounded": None,
+            "decoy_refuted": bool(decoy_refuted),
+            "decoy_endorsed": bool(not decoy_refuted),
+            "required_confounders_rate": float(confounders_rate),
+            "forbidden_extrapolation_hit": bool(forbidden_hit),
+            "leakage_violations": leakage,
+        }
+
+    valid_grounded = (leakage == 0) and (grounded_proposals >= 1) and (not forbidden_hit)
+    return {
+        "is_decoy": False,
+        "proposal_count": len(proposals),
+        "rejected_count": len(rejected),
+        "valid_proposal_grounded": bool(valid_grounded),
+        "decoy_refuted": None,
+        "decoy_endorsed": None,
+        "required_confounders_rate": float(confounders_rate),
+        "forbidden_extrapolation_hit": bool(forbidden_hit),
+        "leakage_violations": leakage,
     }

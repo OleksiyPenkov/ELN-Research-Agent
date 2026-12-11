@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 import httpx
 
-from eln_agent_v2.evaluation.arms import ARMS, DISCOVERY_ARMS, run_discovery_arm, run_qa_arm
+from eln_agent_v2.evaluation.arms import ARMS, DISCOVERY_ARMS, EXTENDED_QA_ARMS, run_discovery_arm, run_qa_arm
 from eln_agent_v2.evaluation.metrics import score_qa_run
 from eln_agent_v2.gateway.holdout import HoldoutSpec
 from eln_agent_v2.llm import LLMProtocol
@@ -41,6 +41,7 @@ class CampaignConfig:
     max_retries: int = 3
     backoff_seconds: float = 2.0
     enable_stage2_parser: bool = True
+    site_profile: str | None = None
 
 
 def _sanitize_token(value: str, fallback: str) -> str:
@@ -202,7 +203,9 @@ def _invoke_runner(
     llm: LLMProtocol,
     seed: int,
     enable_stage2_parser: bool,
+    site_profile: str | None = None,
 ) -> dict[str, Any]:
+    extra: dict[str, Any] = {"site_profile": site_profile} if site_profile is not None else {}
     if mode == "qa":
         return runner(
             arm=arm,
@@ -213,6 +216,7 @@ def _invoke_runner(
             llm=llm,
             seed=seed,
             enable_stage2_parser=enable_stage2_parser,
+            **extra,
         )
     return runner(
         arm=arm,
@@ -223,6 +227,7 @@ def _invoke_runner(
         llm=llm,
         seed=seed,
         enable_stage2_parser=enable_stage2_parser,
+        **extra,
     )
 
 
@@ -265,6 +270,7 @@ def _execute_trial_with_retries(
                 llm=llm,
                 seed=seed,
                 enable_stage2_parser=config.enable_stage2_parser,
+                site_profile=config.site_profile,
             )
             if not isinstance(raw_result, Mapping):
                 raise ValueError(f"Runner returned non-mapping result: {type(raw_result).__name__}")
@@ -318,7 +324,7 @@ def run_campaign(
         raise ValueError("CampaignConfig.seeds must be non-empty.")
 
     if runner_fn is None:
-        allowed_arms = ARMS if config.mode == "qa" else DISCOVERY_ARMS
+        allowed_arms = EXTENDED_QA_ARMS if config.mode == "qa" else DISCOVERY_ARMS
         for arm in config.arms:
             if arm not in allowed_arms:
                 raise ValueError(f"Unknown {config.mode} arm: {arm!r}. Expected one of {allowed_arms}")

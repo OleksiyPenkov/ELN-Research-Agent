@@ -652,9 +652,19 @@ def _build_discovery_payload(
                 pass
         ev_rows.append(row)
 
-    payload = {
+    disambig_corpus = "\n".join(
+        [
+            project.project_title,
+            target_prompt or "",
+            *(str(n.get("title") or "") + " " + str(n.get("description") or "") for n in item_notes),
+        ]
+    )
+    symbol_notes = ontology.symbol_disambiguation_notes(disambig_corpus)
+
+    payload: dict[str, Any] = {
         "project_id": project.project_id,
         "project_title": project.project_title,
+        "site_profile": ontology.site_profile,
         "target_prompt": target_prompt or "",
         "max_proposals": max_proposals,
         "student_blind": student_blind,
@@ -689,6 +699,8 @@ def _build_discovery_payload(
         "item_notes": item_notes,
         "literature": zotero_items,
     }
+    if symbol_notes:
+        payload["symbol_disambiguation"] = symbol_notes
     return json.dumps(payload, ensure_ascii=False)
 
 

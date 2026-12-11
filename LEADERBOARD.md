@@ -1,6 +1,6 @@
 # ELN-ReasonBench-Open Leaderboard
 
-Deterministic benchmark results (`T = 0.0`, `seed = 1`, commit `0a44785 / 64fe06e`), generated `2026-12-06`.
+Deterministic benchmark results (`T = 0.0`, `seed = 1`, commit `0a44785 / 64fe06e`), generated `2026-12-11`.
 
 ## Overall Leaderboard (Rule-Guarded System, 0–100)
 
@@ -42,12 +42,16 @@ Deterministic benchmark results (`T = 0.0`, `seed = 1`, commit `0a44785 / 64fe06
 
 | Model | Track | Config | n | Score | Integrity | Recall | Precision | F1 | Num. Fidelity | Trap Pass | FC | Halluc. Cit. | Time / task |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Qwen 4 35B-A3B UD-Q4_K_XL | Track B | Search-only | 24 | 56.5 | 100.0% | 0.803 | 0.306 | 0.412 | 0.788 | 0.0% | 0 | 0 | 0.8 s |
 | Qwen 4 35B-A3B UD-Q4_K_XL | Track B | Standard RAG | 24 | 68.0 | 91.7% | 0.789 | 0.504 | 0.578 | 0.821 | 37.5% | 2 | 0 | 9.8 s |
 | Qwen 4 35B-A3B UD-Q4_K_XL | Track B | ReAct tool agent | 24 | 72.4 | 54.2% | 0.965 | 0.738 | 0.791 | 0.972 | 50.0% | 2 | 9 | 26.0 s |
+| Qwen 4 35B-A3B UD-Q4_K_XL | Track B | Typed-table filter | 24 | 17.8 | 0.0% | 0.672 | 0.098 | 0.137 | 0.481 | 0.0% | 8 | 81 | 89.2 s |
 | Qwen 4 35B-A3B UD-Q4_K_XL | Track B | Prompt-only agent | 24 | 96.1 | 95.8% | 0.986 | 0.928 | 0.946 | 0.963 | 100.0% | 1 | 0 | 43.2 s |
 | Qwen 4 35B-A3B UD-Q4_K_XL | Track B | Rule-guarded agent | 24 | 96.2 | 100.0% | 0.972 | 0.916 | 0.926 | 0.968 | 100.0% | 0 | 0 | 43.0 s |
+| Qwen 4 35B-A3B UD-Q4_K_XL | Track A | Search-only | 36 | 50.8 | 86.1% | 0.944 | 0.255 | 0.382 | 0.600 | 7.1% | 5 | 0 | 2.6 s |
 | Qwen 4 35B-A3B UD-Q4_K_XL | Track A | Standard RAG | 36 | 62.4 | 75.0% | 0.944 | 0.510 | 0.619 | 0.642 | 42.9% | 7 | 2 | 8.4 s |
 | Qwen 4 35B-A3B UD-Q4_K_XL | Track A | ReAct tool agent | 36 | 74.3 | 50.0% | 0.991 | 0.769 | 0.838 | 1.000 | 50.0% | 5 | 13 | 13.8 s |
+| Qwen 4 35B-A3B UD-Q4_K_XL | Track A | Typed-table filter | 36 | 38.3 | 61.1% | 0.993 | 0.149 | 0.249 | 0.486 | 0.0% | 14 | 0 | 11.8 s |
 | Qwen 4 35B-A3B UD-Q4_K_XL | Track A | Prompt-only agent | 36 | 99.5 | 100.0% | 0.993 | 0.965 | 0.974 | 1.000 | 100.0% | 0 | 0 | 14.0 s |
 | Qwen 4 35B-A3B UD-Q4_K_XL | Track A | Rule-guarded agent | 36 | 98.6 | 100.0% | 0.993 | 0.965 | 0.974 | 1.000 | 100.0% | 0 | 0 | 12.4 s |
 | DeepSeek-V4.1-Flash | Track B | Search-only | 24 | 56.5 | 100.0% | 0.803 | 0.306 | 0.412 | 0.788 | 0.0% | 0 | 0 | 0.8 s |

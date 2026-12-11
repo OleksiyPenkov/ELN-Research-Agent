@@ -1001,6 +1001,7 @@ def _harvest_evidence_and_context(
     *,
     llm: LLMProtocol | None = None,
     seed: int | None = None,
+    enable_context_extraction: bool = True,
 ) -> tuple[list[EvidenceRecord], set[str], dict[int, list[ExtractedAttribute]], list[UsageRow]]:
     evidence: list[EvidenceRecord] = []
     known_refs: set[str] = set()
@@ -1051,15 +1052,27 @@ def _harvest_evidence_and_context(
                 inherited_fields.update(p_conds)
                 curr_p = parent_by_item.get(curr_p)
 
-            top, conds, item_std, item_attrs, s2_usage = _extract_item_context(
-                item,
-                ontology,
-                llm=llm,
-                selective=True,
-                item_values=item_values,
-                seed=seed,
-                inherited_fields=frozenset(inherited_fields),
-            )
+            if enable_context_extraction:
+                top, conds, item_std, item_attrs, s2_usage = _extract_item_context(
+                    item,
+                    ontology,
+                    llm=llm,
+                    selective=True,
+                    item_values=item_values,
+                    seed=seed,
+                    inherited_fields=frozenset(inherited_fields),
+                )
+            else:
+                top = {
+                    "substrate": None,
+                    "underlayer": None,
+                    "sputter_mode": None,
+                    "thickness_definition": None,
+                }
+                conds = {}
+                item_std = None
+                item_attrs = []
+                s2_usage = None
             attrs_by_item[iid] = item_attrs
             if s2_usage is not None:
                 stage2_usage.append(s2_usage)
@@ -2498,10 +2511,11 @@ def _build_synthesis_payload(
             row["value_description"] = vdesc
         resolved = ontology.resolve_quantity(rec.quantity_key)
         if resolved is not None:
-            if _is_xray_mirror_quantity(resolved, ontology) and not (rec.substrate or "").strip():
-                row["effective_substrate"] = "glass"
+            default_sub = ontology.default_substrate_for(resolved)
+            if default_sub and not (rec.substrate or "").strip():
+                row["effective_substrate"] = default_sub
                 row["domain_note"] = (
-                    "Omitted XRR/XRF mirror deposition-log substrate defaults to float glass witness convention; "
+                    f"Omitted substrate defaults to {default_sub!r} under active site profile {ontology.site_profile!r}; "
                     "simulation design-header placeholders do not override an omitted log substrate."
                 )
             try:
@@ -2514,8 +2528,18 @@ def _build_synthesis_payload(
 
     capped_pairs = _cap_pairs_for_prompt(pairs, evidence)
 
-    payload = {
+    disambig_corpus = "\n".join(
+        [
+            question,
+            *(str(it.get("title") or "") + " " + str(it.get("description") or "") for it in (items or [])),
+            *(str(rec.description or "") for rec in evidence),
+        ]
+    )
+    symbol_notes = ontology.symbol_disambiguation_notes(disambig_corpus)
+
+    payload: dict[str, Any] = {
         "question": question,
+        "site_profile": ontology.site_profile,
         "student_blind": student_blind,
         "known_refs": sorted(known_refs),
         "items": items or [],
@@ -2547,6 +2571,8 @@ def _build_synthesis_payload(
         "hypotheses": hypotheses or [],
         "literature": zotero_anchors,
     }
+    if symbol_notes:
+        payload["symbol_disambiguation"] = symbol_notes
     return json.dumps(payload, ensure_ascii=False)
 
 
@@ -2586,6 +2612,9 @@ def run_interactive_v2(
     student_blind: bool = False,
     seed: int | None = None,
     enable_stage2_parser: bool = False,
+    enable_context_extraction: bool = True,
+    enable_comparability_gate: bool = True,
+    enable_derived_calc: bool = True,
 ) -> InteractiveV2Result:
     projects = gateway.harvest_projects(project_id=project_id)
     projects = _select_relevant_projects(question, projects, gateway)
@@ -2608,19 +2637,26 @@ def run_interactive_v2(
         projects,
         gateway,
         ontology,
-        llm=llm if enable_stage2_parser else None,
+        llm=llm if (enable_context_extraction and enable_stage2_parser) else None,
         seed=seed,
+        enable_context_extraction=enable_context_extraction,
     )
     zotero_anchors = _fetch_zotero_anchors(question, zotero, known_refs)
-    pairs = _compute_pairs(
-        evidence,
-        ontology,
-        parent_by_item=parent_by_item,
-        explicit_item_ids=explicit_item_ids,
-    )
-    derived = _compute_derived(evidence, ontology)
-    derived.extend(_compute_requested_subset_derived(question, projects, evidence, ontology))
-    derived.extend(_compute_process_and_stack_derived(projects, evidence, ontology))
+    if enable_comparability_gate:
+        pairs = _compute_pairs(
+            evidence,
+            ontology,
+            parent_by_item=parent_by_item,
+            explicit_item_ids=explicit_item_ids,
+        )
+    else:
+        pairs = []
+    if enable_derived_calc:
+        derived = _compute_derived(evidence, ontology)
+        derived.extend(_compute_requested_subset_derived(question, projects, evidence, ontology))
+        derived.extend(_compute_process_and_stack_derived(projects, evidence, ontology))
+    else:
+        derived = []
     selected_item_ids = set(all_items_by_id)
     series_summary = _summarize_series_for_payload(projects, selected_item_ids)
     series_numbers = _extract_series_numbers(series_summary)

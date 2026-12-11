@@ -54,20 +54,30 @@ def test_ontology_loads_both_profiles_and_separates_thickness_domains():
 
 
 def test_xrr_angstrom_domain_maps_nm_one_to_one_while_coating_thickness_converts_metric():
-    ont = load_ontology()
+    ont_legacy = load_ontology(site_profile="csmic_legacy_v1")
+    assert ont_legacy.site_profile == "csmic_legacy_v1"
+    assert ont_legacy.uses_legacy_xrr_nm_1to1() is True
+    assert ont_legacy.default_substrate_for("multilayer_period") == "glass"
 
     for qty in ("multilayer_period", "layer_thickness", "interface_roughness"):
-        val_nm, unit_nm = ont.normalize_value(qty, 42.5, "nm")
+        val_nm, unit_nm = ont_legacy.normalize_value(qty, 42.5, "nm")
         assert val_nm == pytest.approx(42.5)
         assert unit_nm == "Å"
 
-        val_a, unit_a = ont.normalize_value(qty, 42.5, "Å")
+        val_a, unit_a = ont_legacy.normalize_value(qty, 42.5, "Å")
         assert val_a == pytest.approx(42.5)
         assert unit_a == "Å"
 
-        val_ascii, unit_ascii = ont.normalize_value(qty, 42.5, "A")
+        val_ascii, unit_ascii = ont_legacy.normalize_value(qty, 42.5, "A")
         assert val_ascii == pytest.approx(42.5)
         assert unit_ascii == "Å"
+
+    ont = load_ontology()
+    assert ont.site_profile == "strict_si"
+    assert ont.uses_legacy_xrr_nm_1to1() is False
+    assert ont.default_substrate_for("multilayer_period") is None
+    for qty in ("multilayer_period", "layer_thickness", "interface_roughness"):
+        assert ont.normalize_value(qty, 6.85, "nm") == (pytest.approx(68.5), "Å")
 
     for unit_alias in ("um", "µm", "μm"):
         val, unit = ont.normalize_value("coating_thickness", 2.5, unit_alias)
@@ -77,6 +87,18 @@ def test_xrr_angstrom_domain_maps_nm_one_to_one_while_coating_thickness_converts
     assert ont.normalize_value("coating_thickness", 2500.0, "nm") == (pytest.approx(2.5), "um")
     assert ont.normalize_value("coating_thickness", 25000.0, "Å") == (pytest.approx(2.5), "um")
     assert ont.normalize_value("coating_thickness", 0.0025, "mm") == (pytest.approx(2.5), "um")
+
+
+def test_symbol_disambiguation_pt_profilometry_and_invalid_site_profile():
+    ont = load_ontology()
+    notes = ont.symbol_disambiguation_notes("Optical profilometry step height Pt = 2.4 um, Ra = 12 nm, Sa = 15 nm.")
+    assert len(notes) == 1
+    assert notes[0]["symbol"] == "Pt"
+    assert "ISO 4287" in notes[0]["standard"]
+    assert "ISO 25178-2" in notes[0]["related_3d_areal_standard"]
+    assert ont.symbol_disambiguation_notes("Deposited a 10 nm Pt/C multilayer mirror.") == []
+    with pytest.raises(OntologyValidationError):
+        load_ontology(site_profile="nonexistent_profile")
 
 
 def test_ontology_unit_conversions_and_rejects_incompatible_units():

@@ -1,5 +1,72 @@
 {
-  "version": "1.0",
+  "version": "1.1",
+  "default_site_profile": "strict_si",
+  "site_profiles": {
+    "strict_si": {
+      "description": "Default SI-compliant physics profile: 1 nm = 10 Å, no implicit substrate defaulting, and no site-local sputter-mode mandate.",
+      "unit_overrides": {},
+      "default_substrates": {},
+      "required_conditions": {}
+    },
+    "csmic_legacy_v1": {
+      "description": "Opt-in site-local legacy profile for CSMIC ELN records: maps legacy XRR/XRF 'nm' labels 1:1 to Å, defaults omitted xray_multilayer substrates to glass, and flags RF sputtering on X-ray mirrors.",
+      "unit_overrides": {
+        "multilayer_period": {
+          "nm": {"scale": 1.0, "offset": 0.0},
+          "nanometer": {"scale": 1.0, "offset": 0.0},
+          "nanometers": {"scale": 1.0, "offset": 0.0}
+        },
+        "layer_thickness": {
+          "nm": {"scale": 1.0, "offset": 0.0},
+          "nanometer": {"scale": 1.0, "offset": 0.0},
+          "nanometers": {"scale": 1.0, "offset": 0.0}
+        },
+        "interface_roughness": {
+          "nm": {"scale": 1.0, "offset": 0.0},
+          "nanometer": {"scale": 1.0, "offset": 0.0},
+          "nanometers": {"scale": 1.0, "offset": 0.0}
+        }
+      },
+      "default_substrates": {
+        "xray_multilayer": "glass"
+      },
+      "required_conditions": {
+        "xray_multilayer": {
+          "sputter_mode": {
+            "allowed": ["DC_B"],
+            "disallowed": ["RF"],
+            "note": "X-ray multilayer mirrors require DC_B sputtering; RF mode violates the mirror deposition rule."
+          }
+        }
+      }
+    }
+  },
+  "symbol_disambiguation": {
+    "Pt": {
+      "context_cues": [
+        "profilometr",
+        "surface profile",
+        "primary profile",
+        "step height",
+        "3d optical",
+        "roughness",
+        "iso 4287",
+        "iso 21920",
+        "iso 25178",
+        "ra",
+        "rq",
+        "rz",
+        "sa",
+        "sq"
+      ],
+      "standard": "ISO 4287 / ISO 21920-2",
+      "meaning": "total height of the primary surface profile (2D profile parameter)",
+      "not_meaning": "chemical element platinum (Pt)",
+      "related_2d_profile_symbols": ["Pt", "Ra", "Rq", "Rz", "Rt"],
+      "related_3d_areal_standard": "ISO 25178-2",
+      "related_3d_areal_symbols": ["Sa", "Sq", "Sz", "Sp", "Sv"]
+    }
+  },
   "profiles": {
     "xray_multilayer": {
       "description": "X-ray multilayer mirrors and XRR/XRF characterization",
@@ -59,12 +126,12 @@
         "A": {"scale": 1.0, "offset": 0.0},
         "angstrom": {"scale": 1.0, "offset": 0.0},
         "angstroms": {"scale": 1.0, "offset": 0.0},
-        "nm": {"scale": 1.0, "offset": 0.0},
-        "nanometer": {"scale": 1.0, "offset": 0.0},
-        "nanometers": {"scale": 1.0, "offset": 0.0}
+        "nm": {"scale": 10.0, "offset": 0.0},
+        "nanometer": {"scale": 10.0, "offset": 0.0},
+        "nanometers": {"scale": 10.0, "offset": 0.0}
       },
       "tolerance": {"abs": 0.5, "rel": 0.02},
-      "notes": "XRR/XRF ELN labels written as nm store Angstrom numeric values directly (1:1)."
+      "notes": "Standard SI conversion (1 nm = 10 Å); opt-in site profile csmic_legacy_v1 overrides nm to 1:1 Å."
     },
     "layer_thickness": {
       "canonical_unit": "Å",
@@ -83,12 +150,12 @@
         "A": {"scale": 1.0, "offset": 0.0},
         "angstrom": {"scale": 1.0, "offset": 0.0},
         "angstroms": {"scale": 1.0, "offset": 0.0},
-        "nm": {"scale": 1.0, "offset": 0.0},
-        "nanometer": {"scale": 1.0, "offset": 0.0},
-        "nanometers": {"scale": 1.0, "offset": 0.0}
+        "nm": {"scale": 10.0, "offset": 0.0},
+        "nanometer": {"scale": 10.0, "offset": 0.0},
+        "nanometers": {"scale": 10.0, "offset": 0.0}
       },
       "tolerance": {"abs": 0.5, "rel": 0.05},
-      "notes": "XRR/XRF ELN labels written as nm store Angstrom numeric values directly (1:1)."
+      "notes": "Standard SI conversion (1 nm = 10 Å); opt-in site profile csmic_legacy_v1 overrides nm to 1:1 Å."
     },
     "interface_roughness": {
       "canonical_unit": "Å",
@@ -108,12 +175,12 @@
         "A": {"scale": 1.0, "offset": 0.0},
         "angstrom": {"scale": 1.0, "offset": 0.0},
         "angstroms": {"scale": 1.0, "offset": 0.0},
-        "nm": {"scale": 1.0, "offset": 0.0},
-        "nanometer": {"scale": 1.0, "offset": 0.0},
-        "nanometers": {"scale": 1.0, "offset": 0.0}
+        "nm": {"scale": 10.0, "offset": 0.0},
+        "nanometer": {"scale": 10.0, "offset": 0.0},
+        "nanometers": {"scale": 10.0, "offset": 0.0}
       },
       "tolerance": {"abs": 0.5, "rel": 0.1},
-      "notes": "XRR/XRF ELN labels written as nm store Angstrom numeric values directly (1:1)."
+      "notes": "Standard SI conversion (1 nm = 10 Å); opt-in site profile csmic_legacy_v1 overrides nm to 1:1 Å."
     },
     "peak_reflectivity": {
       "canonical_unit": "%",
