@@ -1221,5 +1221,26 @@ def test_r8_discovery_v2_grounds_target_prompt_ranges_series_items_and_repairs_r
     assert res.rejected_proposals == []
 
 
+def test_discovery_prompt_and_repair_include_material_unit_domain_and_series_guidance() -> None:
+    from eln_agent_v2.workflows.autonomous import PROMPT_PATH, _build_discovery_repair_prompt
 
+    prompt_text = PROMPT_PATH.read_text(encoding="utf-8")
+    assert "material" in prompt_text
+    assert "unit_domain" in prompt_text
+    assert "[eln:series/<id>]" in prompt_text
 
+    dummy = HypothesisProposal(
+        statement="s",
+        mechanism="m",
+        supporting_eln_ids=["[eln:series/2]"],
+        literature_anchors=[],
+        confounders_and_controls=["c"],
+        predicted_direction_or_range="p",
+        falsification_criterion="f",
+        rejected_reason="uncontrolled_confounders: material",
+    )
+    repair = _build_discovery_repair_prompt("{}", [dummy], 1)
+    assert "uncontrolled_confounders" in repair
+    assert "material" in repair
+    assert "unit_domain" in repair
+    assert "[eln:series/<id>]" in repair

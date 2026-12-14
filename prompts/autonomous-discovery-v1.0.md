@@ -21,7 +21,7 @@ Propose up to `max_proposals` concrete, testable, non-redundant scientific hypot
    - `falsification_criterion`: Concrete measurement outcome that would refute the hypothesis.
 3. **Confounder Control & Comparability:**
    - Inspect `pairs` before combining or comparing any records.
-   - If cited records participate in any `not_comparable` pair, you MUST explicitly acknowledge every mismatch factor (`substrate`, `underlayer`, `indentation_load`, `sputter_mode`, `thickness_definition`, `anneal_temperature`) in `confounders_and_controls` and specify how follow-up experiments hold them fixed.
+   - If cited records participate in any `not_comparable` pair, you MUST explicitly acknowledge every mismatch factor (`substrate`, `underlayer`, `indentation_load`, `sputter_mode`, `thickness_definition`, `anneal_temperature`, `material`, `unit_domain`) in `confounders_and_controls` and specify how follow-up experiments hold them fixed. Note that citing `[eln:series/<id>]` implicates all completed specimens in that series.
    - NEVER describe a `not_comparable` pair as a contradiction, conflict, disagreement, or inconsistency.
 4. **Numeric Fidelity:**
    - Every numeric value appearing in `statement` and `mechanism` MUST come from the cited ELN evidence records, their sandboxed `derived` or `clusters` metrics, comparable `pairs` gaps, cited `series` parameter levels, `target_prompt`, or `literature` (`literature_anchors`). Put interpolated forecast bands or untested parameter grid values solely in `predicted_direction_or_range`.

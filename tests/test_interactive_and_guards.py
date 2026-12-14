@@ -2270,3 +2270,12 @@ def test_r8_explicit_item_disambiguation_hypothesis_scoping_and_process_stack_de
     assert any(m.group_key == "adhesion_subtracted_period" and m.value == pytest.approx((2393.7 - 197.0) / 30.0) for m in proc_stack)
     assert any(m.group_key == "period_rescale_factor" and m.value == pytest.approx(68.5 / ((2393.7 - 197.0) / 30.0)) for m in proc_stack)
 
+
+def test_interactive_prompt_includes_declarative_and_net_change_rules() -> None:
+    from eln_agent_v2.workflows.interactive import PROMPT_PATH
+
+    prompt_text = PROMPT_PATH.read_text(encoding="utf-8")
+    assert "start-to-end net change" in prompt_text
+    assert "direct declarative statements" in prompt_text
+    assert "omitted substrate defaults to glass" in prompt_text
+

@@ -1177,7 +1177,7 @@ def _build_discovery_repair_prompt(
         "- For ungrounded_numbers: add the missing [eln:item/...], [eln:value/...], [eln:series/...], or [eln:hypothesis/...] "
         "to `supporting_eln_ids`, replace mental arithmetic with exact values from `evidence`/`derived`/`clusters`/`literature`, "
         "or move interpolated forecast bands solely into `predicted_direction_or_range`.\n"
-        "- For uncontrolled_confounders: explicitly address every listed mismatch factor in `confounders_and_controls`.\n"
+        "- For uncontrolled_confounders: explicitly address every listed missing factor in `confounders_and_controls` using the factor name itself (such as `material`, `unit_domain`, `substrate`, `underlayer`, `indentation_load`, `sputter_mode`, `thickness_definition`, `anneal_temperature`). Note that citing `[eln:series/<id>]` implicates mismatch factors across all completed specimens in that series, so either control those factors explicitly or cite only the relevant individual `[eln:item/<id>]` records.\n"
         "- For false_contradiction: never describe not_comparable records or deviations from a recipe target as a conflict/discrepancy/contradiction."
     )
 
