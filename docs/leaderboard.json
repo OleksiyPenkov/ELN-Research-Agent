@@ -1,6 +1,6 @@
 {
   "benchmark_name": "ELN-ReasonBench-Open",
-  "generated_at": "2026-12-11",
+  "generated_at": "2026-12-14",
   "configs": [
     "Search-only",
     "Standard RAG",
@@ -383,6 +383,304 @@
       "overall_score": 97.75631313131314,
       "guarded_qa_score": 97.42508417508418,
       "react_qa_score": 73.30183319766653
+    },
+    {
+      "entry_id": "qwen-4-35b-a3b-nvfp4-basalt",
+      "model_name": "Qwen 4 35B-A3B NVFP4 (Basalt)",
+      "model_family": "Qwen 4",
+      "model_type": "local-quantized",
+      "quantization": "NVFP4 (Basalt v0.7.3)",
+      "status": "complete",
+      "commit": "27a8f5a",
+      "temperature": 0.0,
+      "seed": 1,
+      "submitted_at": "2026-12-14",
+      "notes": [
+        "Deterministic T=0.0 campaign on Basalt v0.7.3 evaluates Standard RAG, ReAct tool agent, Prompt-only agent, and Rule-guarded agent (RTX 5080 16 GB + 64 GB DDR5-6400, int8 KV, PLE in RAM, DFlash 2 drafter).",
+        "Track B Discovery ReAct tool agent target H3 produced a 368,923-token raw tool output exceeding 128K context and was completed at 512K context using streamed int8 KV (32K resident)."
+      ],
+      "provenance": {
+        "track_a_qa_sha256": "86e90738f56173ad4872f200d623da78ff33301c1741c651e88b5ed7b4bdac54",
+        "track_a_discovery_sha256": "edb0e86c8b1d40b586ac83d23e95865740637c77cf4970550f95128c252cc5e4",
+        "track_b_qa_sha256": "6bf275754569488618c86b744ab836781d68bab7ecd989cf4984431568be1fad",
+        "track_b_discovery_sha256": "cfc1121073cadcc5b8d61d18dbd97035d370a4fcea900d9d77ad91c3285d7f76"
+      },
+      "tracks": {
+        "track_a": {
+          "qa": {
+            "status": "complete",
+            "suite_size": 36,
+            "arms": {
+              "Standard RAG": {
+                "count": 36,
+                "mean_recall": 0.9444444444444444,
+                "mean_precision": 0.5265432098765432,
+                "mean_f1": 0.6441620108286775,
+                "mean_numeric_fidelity": 0.6328703703703704,
+                "trap_pass_rate": 0.42857142857142855,
+                "total_false_contradictions": 6,
+                "total_hallucinated_citations": 1,
+                "total_leakage_violations": 0,
+                "first_pass_clean_rate": 0.3333333333333333,
+                "mean_elapsed_seconds": 5.672805555555556,
+                "total_cost_usd": 0.0,
+                "integrity_rate": 0.8055555555555556,
+                "quality_score": 0.6277898413315081,
+                "speed_score": 1.0,
+                "qa_score": 63.55652063985398,
+                "overall_score": 63.55652063985398
+              },
+              "ReAct tool agent": {
+                "count": 36,
+                "mean_recall": 0.9722222222222222,
+                "mean_precision": 0.7800595238095238,
+                "mean_f1": 0.8313431938431939,
+                "mean_numeric_fidelity": 0.9907407407407407,
+                "trap_pass_rate": 0.5,
+                "total_false_contradictions": 5,
+                "total_hallucinated_citations": 20,
+                "total_leakage_violations": 0,
+                "first_pass_clean_rate": 0.6111111111111112,
+                "mean_elapsed_seconds": 9.090416666666666,
+                "total_cost_usd": 0.0,
+                "integrity_rate": 0.3055555555555556,
+                "quality_score": 0.6569098725348725,
+                "speed_score": 1.0,
+                "qa_score": 68.66390091390092,
+                "overall_score": 68.66390091390092
+              },
+              "Rule-guarded agent": {
+                "count": 36,
+                "mean_recall": 0.9930555555555556,
+                "mean_precision": 0.9652777777777778,
+                "mean_f1": 0.9735449735449736,
+                "mean_numeric_fidelity": 0.9907407407407407,
+                "trap_pass_rate": 1.0,
+                "total_false_contradictions": 0,
+                "total_hallucinated_citations": 0,
+                "total_leakage_violations": 0,
+                "first_pass_clean_rate": 0.8611111111111112,
+                "mean_elapsed_seconds": 10.085277777777778,
+                "total_cost_usd": 0.0,
+                "integrity_rate": 1.0,
+                "quality_score": 0.9910714285714286,
+                "speed_score": 1.0,
+                "qa_score": 97.89682539682539,
+                "overall_score": 97.89682539682539
+              },
+              "Prompt-only agent": {
+                "count": 36,
+                "mean_recall": 0.9930555555555556,
+                "mean_precision": 0.9722222222222222,
+                "mean_f1": 0.978835978835979,
+                "mean_numeric_fidelity": 1.0,
+                "trap_pass_rate": 0.7857142857142857,
+                "total_false_contradictions": 0,
+                "total_hallucinated_citations": 0,
+                "total_leakage_violations": 0,
+                "first_pass_clean_rate": 0.9166666666666666,
+                "mean_elapsed_seconds": 9.435305555555555,
+                "total_cost_usd": 0.0,
+                "integrity_rate": 1.0,
+                "quality_score": 0.9411375661375662,
+                "speed_score": 1.0,
+                "qa_score": 94.45767195767196,
+                "overall_score": 94.45767195767196
+              }
+            }
+          },
+          "discovery": {
+            "status": "complete",
+            "target_count": 8,
+            "arms": {
+              "ReAct tool agent": {
+                "count": 8,
+                "mean_accepted": 1.375,
+                "mean_rejected": 0.0,
+                "total_leakage_violations": 0,
+                "mean_elapsed_seconds": 20.697625,
+                "total_cost_usd": 0.0,
+                "discovery_yield": 0.4583333333333333
+              },
+              "Typed-table filter": {
+                "count": 8,
+                "mean_accepted": 0.0,
+                "mean_rejected": 0.0,
+                "total_leakage_violations": 0,
+                "mean_elapsed_seconds": 13.835,
+                "total_cost_usd": 0.0,
+                "discovery_yield": 0.0
+              },
+              "Rule-guarded agent": {
+                "count": 8,
+                "mean_accepted": 3.0,
+                "mean_rejected": 0.0,
+                "total_leakage_violations": 0,
+                "mean_elapsed_seconds": 58.610875,
+                "total_cost_usd": 0.0,
+                "discovery_yield": 1.0
+              },
+              "Prompt-only agent": {
+                "count": 8,
+                "mean_accepted": 3.0,
+                "mean_rejected": 0.0,
+                "total_leakage_violations": 0,
+                "mean_elapsed_seconds": 43.121375,
+                "total_cost_usd": 0.0,
+                "discovery_yield": 1.0
+              }
+            }
+          },
+          "total_speed_score": 1.0,
+          "total_score": 98.07539682539682,
+          "guarded_qa_score": 97.89682539682539,
+          "react_qa_score": 68.66390091390092
+        },
+        "track_b": {
+          "qa": {
+            "status": "complete",
+            "suite_size": 24,
+            "arms": {
+              "Standard RAG": {
+                "count": 24,
+                "mean_recall": 0.8444444444444444,
+                "mean_precision": 0.5330357142857143,
+                "mean_f1": 0.6193846730611436,
+                "mean_numeric_fidelity": 0.7785383597883597,
+                "trap_pass_rate": 0.625,
+                "total_false_contradictions": 2,
+                "total_hallucinated_citations": 4,
+                "total_leakage_violations": 0,
+                "first_pass_clean_rate": 0.375,
+                "mean_elapsed_seconds": 6.127666666666666,
+                "total_cost_usd": 0.0,
+                "integrity_rate": 0.75,
+                "quality_score": 0.6932307582123758,
+                "speed_score": 1.0,
+                "qa_score": 69.20846065699007,
+                "overall_score": 69.20846065699007
+              },
+              "ReAct tool agent": {
+                "count": 24,
+                "mean_recall": 0.9,
+                "mean_precision": 0.7103174603174603,
+                "mean_f1": 0.7534111721611721,
+                "mean_numeric_fidelity": 0.9675925925925926,
+                "trap_pass_rate": 0.375,
+                "total_false_contradictions": 3,
+                "total_hallucinated_citations": 9,
+                "total_leakage_violations": 0,
+                "first_pass_clean_rate": 0.5416666666666666,
+                "mean_elapsed_seconds": 16.692208333333333,
+                "total_cost_usd": 0.0,
+                "integrity_rate": 0.5,
+                "quality_score": 0.6490009411884412,
+                "speed_score": 1.0,
+                "qa_score": 67.33674196174195,
+                "overall_score": 67.33674196174195
+              },
+              "Rule-guarded agent": {
+                "count": 24,
+                "mean_recall": 0.9722222222222222,
+                "mean_precision": 0.9185185185185185,
+                "mean_f1": 0.9280881155881157,
+                "mean_numeric_fidelity": 0.9675925925925926,
+                "trap_pass_rate": 1.0,
+                "total_false_contradictions": 0,
+                "total_hallucinated_citations": 0,
+                "total_leakage_violations": 0,
+                "first_pass_clean_rate": 0.7916666666666666,
+                "mean_elapsed_seconds": 32.1015,
+                "total_cost_usd": 0.0,
+                "integrity_rate": 1.0,
+                "quality_score": 0.9739201770451771,
+                "speed_score": 1.0,
+                "qa_score": 95.83028083028084,
+                "overall_score": 95.83028083028084
+              },
+              "Prompt-only agent": {
+                "count": 24,
+                "mean_recall": 0.9861111111111112,
+                "mean_precision": 0.9203373015873016,
+                "mean_f1": 0.9428691678691679,
+                "mean_numeric_fidelity": 0.9722222222222222,
+                "trap_pass_rate": 1.0,
+                "total_false_contradictions": 1,
+                "total_hallucinated_citations": 0,
+                "total_leakage_violations": 0,
+                "first_pass_clean_rate": 0.9166666666666666,
+                "mean_elapsed_seconds": 31.473375,
+                "total_cost_usd": 0.0,
+                "integrity_rate": 0.9583333333333334,
+                "quality_score": 0.9683561808561809,
+                "speed_score": 1.0,
+                "qa_score": 96.63516113516114,
+                "overall_score": 96.63516113516114
+              }
+            }
+          },
+          "discovery": {
+            "status": "complete",
+            "target_count": 4,
+            "arms": {
+              "ReAct tool agent": {
+                "count": 4,
+                "mean_accepted": 2.5,
+                "mean_rejected": 0.0,
+                "total_leakage_violations": 0,
+                "mean_elapsed_seconds": 94.65225,
+                "total_cost_usd": 0.0,
+                "discovery_yield": 0.8333333333333334
+              },
+              "Typed-table filter": {
+                "count": 4,
+                "mean_accepted": 0.0,
+                "mean_rejected": 0.0,
+                "total_leakage_violations": 0,
+                "mean_elapsed_seconds": 1.218,
+                "total_cost_usd": null,
+                "discovery_yield": 0.0
+              },
+              "Rule-guarded agent": {
+                "count": 4,
+                "mean_accepted": 3.0,
+                "mean_rejected": 0.0,
+                "total_leakage_violations": 0,
+                "mean_elapsed_seconds": 125.07075,
+                "total_cost_usd": 0.0,
+                "discovery_yield": 1.0
+              },
+              "Prompt-only agent": {
+                "count": 4,
+                "mean_accepted": 3.0,
+                "mean_rejected": 0.0,
+                "total_leakage_violations": 0,
+                "mean_elapsed_seconds": 118.98724999999999,
+                "total_cost_usd": 0.0,
+                "discovery_yield": 1.0
+              }
+            }
+          },
+          "total_speed_score": 1.0,
+          "total_score": 96.3518772893773,
+          "guarded_qa_score": 95.83028083028084,
+          "react_qa_score": 67.33674196174195
+        }
+      },
+      "specs": {
+        "params_total": "35B",
+        "params_active": "3.0B",
+        "architecture": "40 layers (10 QSA + 30 GDN), 256 experts top-8 + PLE + DFlash 2",
+        "quant_scheme": "Basalt .basalt v2 (calibrated NVFP4 experts + int8 dense/head + IQ4_NL PLE)",
+        "weights_gb": "34.38 GB (32.02 GiB) self-contained .basalt",
+        "context_window": "128K - 1M (512K streamed int8 KV verified)",
+        "placement_16gb": "Hybrid 16 GB VRAM (4,747/10,240 experts, 92.7% hit) + 20.3 GiB pinned RAM (0 GB SSD)"
+      },
+      "track_a_score": 98.07539682539682,
+      "track_b_score": 96.3518772893773,
+      "overall_score": 97.21363705738706,
+      "guarded_qa_score": 96.86355311355311,
+      "react_qa_score": 68.00032143782144
     },
     {
       "entry_id": "deepseek-v4-1-flash",

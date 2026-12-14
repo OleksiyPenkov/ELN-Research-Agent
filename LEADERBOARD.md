@@ -1,6 +1,6 @@
 # ELN-ReasonBench-Open Leaderboard
 
-Deterministic benchmark results (`T = 0.0`, `seed = 1`, commit `0a44785 / 64fe06e`), generated `2026-12-11`.
+Deterministic benchmark results (`T = 0.0`, `seed = 1`, commit `0a44785 / 27a8f5a / 64fe06e`), generated `2026-12-14`.
 
 ## Overall Leaderboard (Rule-Guarded System, 0–100)
 
@@ -10,17 +10,19 @@ Deterministic benchmark results (`T = 0.0`, `seed = 1`, commit `0a44785 / 64fe06
 | Rank | Model | Params (Tot / Act) | Quant & Size | Status | Overall Score | Track A Score | Track B Score | ReAct -> Guarded QA | First-Pass Clean (TA / TB) | Disc. Acc. (TA / TB) | Time / task (TA / TB) |
 |---:|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|
 | 1 | Qwen 4 35B-A3B UD-Q4_K_XL | 35B / 3.0B | UD-Q4_K_XL (37.21 GB runtime (38.1 GB download)) | Complete | 97.8 | 98.8 | 96.7 | 73.3 -> 97.4 | 91.7% / 83.3% | 3.00 / 3.00 | 12.4 s / 43.0 s |
-| 2 | DeepSeek-V4.1-Flash | Cloud MoE / Cloud API | High thinking (0 GB local (API)) | Complete | 94.6 | 96.9 | 92.4 | 49.2 -> 94.0 | 91.7% / 79.2% | 3.00 / 3.00 | 15.3 s / 72.4 s |
-| 3 | Qwen 4 35B-A3B UD-Q4_K_XL (Looped) | 35B / 3.0B (4.2B looped) | UD-Q4_K_XL + Loop (T=2) (36.39 GB runtime (MTP off)) | Complete | 90.8 | 92.1 | 89.6 | 73.8 -> 90.6 | 88.9% / 75.0% | 2.88 / 3.00 | 23.5 s / 87.2 s |
-| 4 | Inkling 2 Mini SQ-15 | 26.4B / 3.4B (5.4B looped) | SQ-15 (14.35 GB (13.36 GiB)) | Complete | 90.1 | 93.5 | 86.7 | 84.2 -> 90.8 | 94.4% / 70.8% | 2.88 / 2.75 | 22.2 s / 93.4 s |
-| 5 | Inkling 2 Mini SQ-10 | 26.4B / 3.4B (5.4B looped) | SQ-10 (10.47 GB (9.75 GiB)) | Complete | 88.9 | 94.5 | 83.3 | 85.1 -> 91.5 | 94.4% / 75.0% | 2.75 / 2.25 | 17.5 s / 76.7 s |
-| 6 | Qwen 3.8 IQ3_XXS | 122B / 3.0B | IQ3_XXS (44.47 GB pack (75.84 GB GGUF)) | Complete | 84.8 | 88.3 | 81.2 | 56.9 -> 89.8 | 91.7% / 70.8% | 2.38 / 1.75 | 40.5 s / 100.4 s |
+| 2 | Qwen 4 35B-A3B NVFP4 (Basalt) | 35B / 3.0B | NVFP4 (Basalt v0.7.3) (34.38 GB (32.02 GiB) self-contained .basalt) | Complete | 97.2 | 98.1 | 96.4 | 68.0 -> 96.9 | 86.1% / 79.2% | 3.00 / 3.00 | 10.1 s / 32.1 s |
+| 3 | DeepSeek-V4.1-Flash | Cloud MoE / Cloud API | High thinking (0 GB local (API)) | Complete | 94.6 | 96.9 | 92.4 | 49.2 -> 94.0 | 91.7% / 79.2% | 3.00 / 3.00 | 15.3 s / 72.4 s |
+| 4 | Qwen 4 35B-A3B UD-Q4_K_XL (Looped) | 35B / 3.0B (4.2B looped) | UD-Q4_K_XL + Loop (T=2) (36.39 GB runtime (MTP off)) | Complete | 90.8 | 92.1 | 89.6 | 73.8 -> 90.6 | 88.9% / 75.0% | 2.88 / 3.00 | 23.5 s / 87.2 s |
+| 5 | Inkling 2 Mini SQ-15 | 26.4B / 3.4B (5.4B looped) | SQ-15 (14.35 GB (13.36 GiB)) | Complete | 90.1 | 93.5 | 86.7 | 84.2 -> 90.8 | 94.4% / 70.8% | 2.88 / 2.75 | 22.2 s / 93.4 s |
+| 6 | Inkling 2 Mini SQ-10 | 26.4B / 3.4B (5.4B looped) | SQ-10 (10.47 GB (9.75 GiB)) | Complete | 88.9 | 94.5 | 83.3 | 85.1 -> 91.5 | 94.4% / 75.0% | 2.75 / 2.25 | 17.5 s / 76.7 s |
+| 7 | Qwen 3.8 IQ3_XXS | 122B / 3.0B | IQ3_XXS (44.47 GB pack (75.84 GB GGUF)) | Complete | 84.8 | 88.3 | 81.2 | 56.9 -> 89.8 | 91.7% / 70.8% | 2.38 / 1.75 | 40.5 s / 100.4 s |
 
 ## Track B — Held-out Real-Lab ELN (24-Question Primary Subset & 4 Discovery Targets)
 
 | Model | Status | Total Score | QA Score | First-Pass Clean | Trap Pass | QA F1 | Time / task | Discovery Accepted | Discovery Rejected | Leaks |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Qwen 4 35B-A3B UD-Q4_K_XL | Complete | 96.7 | 96.2 | 83.3% | 100.0% | 0.926 | 43.0 s | 3.00 | 0.00 | 0 |
+| Qwen 4 35B-A3B NVFP4 (Basalt) | Complete | 96.4 | 95.8 | 79.2% | 100.0% | 0.928 | 32.1 s | 3.00 | 0.00 | 0 |
 | DeepSeek-V4.1-Flash | Complete | 92.4 | 91.8 | 79.2% | 100.0% | 0.935 | 72.4 s | 3.00 | 0.00 | 0 |
 | Qwen 4 35B-A3B UD-Q4_K_XL (Looped) | Complete | 89.6 | 88.5 | 75.0% | 87.5% | 0.940 | 87.2 s | 3.00 | 0.00 | 0 |
 | Inkling 2 Mini SQ-15 | Complete | 86.7 | 87.0 | 70.8% | 87.5% | 0.951 | 93.4 s | 2.75 | 0.25 | 0 |
@@ -32,6 +34,7 @@ Deterministic benchmark results (`T = 0.0`, `seed = 1`, commit `0a44785 / 64fe06
 | Model | Status | Total Score | QA Score | First-Pass Clean | Trap Pass | QA F1 | Time / task | Discovery Accepted | Discovery Rejected | Leaks |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Qwen 4 35B-A3B UD-Q4_K_XL | Complete | 98.8 | 98.6 | 91.7% | 100.0% | 0.974 | 12.4 s | 3.00 | 0.00 | 0 |
+| Qwen 4 35B-A3B NVFP4 (Basalt) | Complete | 98.1 | 97.9 | 86.1% | 100.0% | 0.974 | 10.1 s | 3.00 | 0.00 | 0 |
 | DeepSeek-V4.1-Flash | Complete | 96.9 | 96.2 | 91.7% | 92.9% | 0.951 | 15.3 s | 3.00 | 0.00 | 0 |
 | Inkling 2 Mini SQ-10 | Complete | 94.5 | 96.7 | 94.4% | 100.0% | 0.949 | 17.5 s | 2.75 | 0.25 | 0 |
 | Inkling 2 Mini SQ-15 | Complete | 93.5 | 94.5 | 94.4% | 100.0% | 0.953 | 22.2 s | 2.88 | 0.12 | 0 |
@@ -54,6 +57,14 @@ Deterministic benchmark results (`T = 0.0`, `seed = 1`, commit `0a44785 / 64fe06
 | Qwen 4 35B-A3B UD-Q4_K_XL | Track A | Typed-table filter | 36 | 38.3 | 61.1% | 0.993 | 0.149 | 0.249 | 0.486 | 0.0% | 14 | 0 | 11.8 s |
 | Qwen 4 35B-A3B UD-Q4_K_XL | Track A | Prompt-only agent | 36 | 99.5 | 100.0% | 0.993 | 0.965 | 0.974 | 1.000 | 100.0% | 0 | 0 | 14.0 s |
 | Qwen 4 35B-A3B UD-Q4_K_XL | Track A | Rule-guarded agent | 36 | 98.6 | 100.0% | 0.993 | 0.965 | 0.974 | 1.000 | 100.0% | 0 | 0 | 12.4 s |
+| Qwen 4 35B-A3B NVFP4 (Basalt) | Track B | Standard RAG | 24 | 69.2 | 75.0% | 0.844 | 0.533 | 0.619 | 0.779 | 62.5% | 2 | 4 | 6.1 s |
+| Qwen 4 35B-A3B NVFP4 (Basalt) | Track B | ReAct tool agent | 24 | 67.3 | 50.0% | 0.900 | 0.710 | 0.753 | 0.968 | 37.5% | 3 | 9 | 16.7 s |
+| Qwen 4 35B-A3B NVFP4 (Basalt) | Track B | Prompt-only agent | 24 | 96.6 | 95.8% | 0.986 | 0.920 | 0.943 | 0.972 | 100.0% | 1 | 0 | 31.5 s |
+| Qwen 4 35B-A3B NVFP4 (Basalt) | Track B | Rule-guarded agent | 24 | 95.8 | 100.0% | 0.972 | 0.919 | 0.928 | 0.968 | 100.0% | 0 | 0 | 32.1 s |
+| Qwen 4 35B-A3B NVFP4 (Basalt) | Track A | Standard RAG | 36 | 63.6 | 80.6% | 0.944 | 0.527 | 0.644 | 0.633 | 42.9% | 6 | 1 | 5.7 s |
+| Qwen 4 35B-A3B NVFP4 (Basalt) | Track A | ReAct tool agent | 36 | 68.7 | 30.6% | 0.972 | 0.780 | 0.831 | 0.991 | 50.0% | 5 | 20 | 9.1 s |
+| Qwen 4 35B-A3B NVFP4 (Basalt) | Track A | Prompt-only agent | 36 | 94.5 | 100.0% | 0.993 | 0.972 | 0.979 | 1.000 | 78.6% | 0 | 0 | 9.4 s |
+| Qwen 4 35B-A3B NVFP4 (Basalt) | Track A | Rule-guarded agent | 36 | 97.9 | 100.0% | 0.993 | 0.965 | 0.974 | 0.991 | 100.0% | 0 | 0 | 10.1 s |
 | DeepSeek-V4.1-Flash | Track B | Search-only | 24 | 56.5 | 100.0% | 0.803 | 0.306 | 0.412 | 0.788 | 0.0% | 0 | 0 | 0.8 s |
 | DeepSeek-V4.1-Flash | Track B | Standard RAG | 24 | 73.9 | 91.7% | 0.785 | 0.674 | 0.680 | 0.785 | 62.5% | 1 | 1 | 10.0 s |
 | DeepSeek-V4.1-Flash | Track B | ReAct tool agent | 24 | 53.8 | 0.0% | 0.965 | 0.753 | 0.807 | 0.972 | 50.0% | 4 | 135 | 79.4 s |
